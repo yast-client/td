@@ -3910,6 +3910,16 @@ class CliClient final : public Actor {
       send_request(td_api::make_object<td_api::resendPhoneNumberCode>(nullptr));
     } else if (op == "cpnc") {
       send_request(td_api::make_object<td_api::checkPhoneNumberCode>(args));
+    } else if (op == "rsbd") {
+      string event_id;
+      string trigger;
+      get_args(args, event_id, trigger);
+      vector<td_api::object_ptr<td_api::simBindingDiagnosticEvent>> events;
+      events.push_back(td_api::make_object<td_api::simBindingDiagnosticEvent>(
+          event_id, string(), trigger, "wifi", static_cast<int32>(std::time(nullptr)),
+          vector<td_api::object_ptr<td_api::simBindingDiagnosticSubscription>>(), 1, -1, -1, string(), string(), 0,
+          string(), string(), string(), -1, string(), true, false, nullptr));
+      send_request(td_api::make_object<td_api::reportSimBindingDiagnostics>(std::move(events)));
     } else if (op == "gco") {
       if (args.empty()) {
         send_request(td_api::make_object<td_api::getContacts>());
@@ -4188,19 +4198,18 @@ class CliClient final : public Actor {
       get_args(args, user_id, offset_chat_id, limit);
       send_request(td_api::make_object<td_api::getGroupsInCommon>(user_id, offset_chat_id, as_limit(limit, 100)));
     } else if (op == "gnf" || op == "gnfr") {
-      int32 chat_folder_id;
       string limit;
       int32 offset;
       int32 date;
       ChatId chat_id;
       MessageId message_id;
-      get_args(args, chat_folder_id, limit, offset, date, chat_id, message_id);
+      get_args(args, limit, offset, date, chat_id, message_id);
       td_api::object_ptr<td_api::newsfeedPosition> from_position;
       if (date != 0) {
         from_position = td_api::make_object<td_api::newsfeedPosition>(date, chat_id, message_id);
       }
-      send_request(td_api::make_object<td_api::getNewsfeed>(chat_folder_id, std::move(from_position), op == "gnfr",
-                                                            offset, as_limit(limit)));
+      send_request(
+          td_api::make_object<td_api::getNewsfeed>(std::move(from_position), op == "gnfr", offset, as_limit(limit)));
     } else if (op == "grnf") {
       string limit;
       bool refresh;
@@ -4236,8 +4245,6 @@ class CliClient final : public Actor {
         action = td_api::make_object<td_api::newsfeedActionOpenMedia>(td_api::make_object<td_api::fileTypeVideo>());
       } else if (action_type == "md") {
         action = td_api::make_object<td_api::newsfeedActionOpenMedia>(td_api::make_object<td_api::fileTypeDocument>());
-      } else if (action_type == "h") {
-        action = td_api::make_object<td_api::newsfeedActionHideChat>();
       } else if (action_type == "oc") {
         action = td_api::make_object<td_api::newsfeedActionOpenChat>();
       } else if (action_type == "iv") {
@@ -4252,19 +4259,59 @@ class CliClient final : public Actor {
       string category_ids;
       get_args(args, category_ids);
       send_request(td_api::make_object<td_api::setNewsfeedInterestCategories>(to_integers<int32>(category_ids)));
+    } else if (op == "snfs") {
+      bool exclude_archived_chats;
+      string chat_folder_ids;
+      get_args(args, exclude_archived_chats, chat_folder_ids);
+      send_request(
+          td_api::make_object<td_api::setNewsfeedSources>(exclude_archived_chats, to_integers<int32>(chat_folder_ids)));
+    } else if (op == "gnfhc") {
+      string query;
+      string offset;
+      string limit;
+      get_args(args, query, offset, limit);
+      send_request(td_api::make_object<td_api::getNewsfeedHiddenChats>(query, offset, as_limit(limit)));
+    } else if (op == "snfcih") {
+      ChatId chat_id;
+      bool is_hidden;
+      get_args(args, chat_id, is_hidden);
+      send_request(td_api::make_object<td_api::setNewsfeedChatIsHidden>(chat_id, is_hidden));
+    } else if (op == "tnfm") {
+      string to_language_code;
+      ChatId chat_id;
+      string message_ids;
+      get_args(args, to_language_code, chat_id, message_ids);
+      auto message_full_ids = transform(as_message_ids(message_ids), [chat_id](int64 message_id) {
+        return td_api::make_object<td_api::messageFullId>(chat_id, message_id);
+      });
+      send_request(
+          td_api::make_object<td_api::translateNewsfeedMessages>(std::move(message_full_ids), to_language_code));
+    } else if (op == "snfrts") {
+      bool is_selected;
+      get_args(args, is_selected);
+      send_request(td_api::make_object<td_api::setNewsfeedRecommendedTabSelected>(is_selected));
+    } else if (op == "snfev") {
+      bool use_expanded_view;
+      get_args(args, use_expanded_view);
+      send_request(td_api::make_object<td_api::setNewsfeedExpandedView>(use_expanded_view));
+    } else if (op == "srnfts") {
+      string language_code;
+      string do_not_translate_language_codes;
+      get_args(args, language_code, do_not_translate_language_codes);
+      send_request(td_api::make_object<td_api::setRecommendedNewsfeedTranslationSettings>(
+          language_code, autosplit_str(do_not_translate_language_codes)));
     } else if (op == "srnf") {
       string limit;
       string query;
       get_args(args, limit, query);
       send_request(td_api::make_object<td_api::searchRecommendedNewsfeed>(query, as_limit(limit, 200)));
     } else if (op == "rnf") {
-      int32 chat_folder_id;
       int32 date;
       ChatId chat_id;
       MessageId message_id;
-      get_args(args, chat_folder_id, date, chat_id, message_id);
+      get_args(args, date, chat_id, message_id);
       send_request(td_api::make_object<td_api::readNewsfeed>(
-          chat_folder_id, td_api::make_object<td_api::newsfeedPosition>(date, chat_id, message_id)));
+          td_api::make_object<td_api::newsfeedPosition>(date, chat_id, message_id)));
     } else if (op == "gh" || op == "ghl" || op == "gmth" || op == "gfth") {
       ChatId chat_id;
       MessageId thread_message_id;
@@ -6103,12 +6150,12 @@ class CliClient final : public Actor {
           group_call_id, (std::time(nullptr) - 5) * 1000, 0, channel_id, nullptr));
     } else if (op == "egcd" || op == "egcds") {
       GroupCallId group_call_id;
-      int32 unecrypted_prefix_size;
+      int32 unencrypted_prefix_size;
       string data;
-      get_args(args, group_call_id, unecrypted_prefix_size, data);
+      get_args(args, group_call_id, unencrypted_prefix_size, data);
       send_request(td_api::make_object<td_api::encryptGroupCallData>(
           group_call_id, op == "egcds" ? td_api::make_object<td_api::groupCallDataChannelScreenSharing>() : nullptr,
-          data, unecrypted_prefix_size));
+          data, unencrypted_prefix_size));
     } else if (op == "dgcd" || op == "dgcds") {
       GroupCallId group_call_id;
       string participant_id;
@@ -6736,9 +6783,9 @@ class CliClient final : public Actor {
     } else if (op == "esco") {
       ChatId story_poster_chat_id;
       StoryId story_id;
-      double cover_frame_timetamp;
-      get_args(args, story_poster_chat_id, story_id, cover_frame_timetamp);
-      send_request(td_api::make_object<td_api::editStoryCover>(story_poster_chat_id, story_id, cover_frame_timetamp));
+      double cover_frame_timestamp;
+      get_args(args, story_poster_chat_id, story_id, cover_frame_timestamp);
+      send_request(td_api::make_object<td_api::editStoryCover>(story_poster_chat_id, story_id, cover_frame_timestamp));
     } else if (op == "esmu") {
       ChatId story_poster_chat_id;
       StoryId story_id;
@@ -10186,7 +10233,7 @@ void main(int argc, char **argv) {
   }
 
   {
-    ConcurrentScheduler scheduler(3, 0);
+    ConcurrentScheduler scheduler(3);
 
     class CreateClient final : public Actor {
      public:

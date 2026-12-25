@@ -146,20 +146,19 @@ class ChatManager final : public Actor {
   void on_get_chat(tl_object_ptr<telegram_api::Chat> &&chat, const char *source);
   void on_get_chats(vector<tl_object_ptr<telegram_api::Chat>> &&chats, const char *source);
 
-  void on_get_chat_full(tl_object_ptr<telegram_api::ChatFull> &&chat_full, Promise<Unit> &&promise);
+  void on_get_chat_full(tl_object_ptr<telegram_api::ChatFull> &&chat_full_ptr, Promise<Unit> &&promise);
   void on_get_chat_full_failed(ChatId chat_id);
   void on_get_channel_full_failed(ChannelId channel_id);
 
   void on_ignored_restriction_reasons_changed();
 
-  void on_get_chat_participants(tl_object_ptr<telegram_api::ChatParticipants> &&participants, bool from_update);
+  void on_get_chat_participants(tl_object_ptr<telegram_api::ChatParticipants> &&participants_ptr, bool from_update);
   void on_update_chat_add_user(ChatId chat_id, UserId inviter_user_id, UserId user_id, int32 date, int32 version);
   void on_update_chat_description(ChatId chat_id, string &&description);
   void on_update_chat_edit_administrator(ChatId chat_id, UserId user_id, bool is_administrator, int32 version);
   void on_update_chat_participant_rank(ChatId chat_id, UserId user_id, string &&rank, int32 version);
   void on_update_chat_delete_user(ChatId chat_id, UserId user_id, int32 version);
   void on_update_chat_default_permissions(ChatId chat_id, RestrictedRights default_permissions, int32 version);
-  void on_update_chat_pinned_message(ChatId chat_id, MessageId pinned_message_id, int32 version);
   void on_update_chat_bot_commands(ChatId chat_id, BotCommands &&bot_commands);
   void on_update_chat_permanent_invite_link(ChatId chat_id, const DialogInviteLink &invite_link);
 
@@ -219,8 +218,6 @@ class ChatManager final : public Actor {
 
   void remove_inactive_channel(ChannelId channel_id);
 
-  vector<ChannelId> get_joined_broadcast_channel_ids() const;
-
   void register_message_channels(MessageFullId message_full_id, vector<ChannelId> channel_ids);
 
   void unregister_message_channels(MessageFullId message_full_id, vector<ChannelId> channel_ids);
@@ -272,7 +269,7 @@ class ChatManager final : public Actor {
   void toggle_channel_sign_messages(ChannelId channel_id, bool sign_messages, bool show_message_sender,
                                     Promise<Unit> &&promise);
 
-  void toggle_channel_join_to_send(ChannelId channel_id, bool joint_to_send, Promise<Unit> &&promise);
+  void toggle_channel_join_to_send(ChannelId channel_id, bool join_to_send, Promise<Unit> &&promise);
 
   void toggle_channel_join_request(ChannelId channel_id, bool join_request, UserId guard_bot_user_id,
                                    bool apply_to_invite_links, Promise<Unit> &&promise);
@@ -304,7 +301,7 @@ class ChatManager final : public Actor {
   void set_channel_monoforum_group(DialogId dialog_id, bool is_enabled, int64 paid_message_star_count,
                                    Promise<Unit> &&promise);
 
-  void set_channel_location(ChannelId dialog_id, const DialogLocation &location, Promise<Unit> &&promise);
+  void set_channel_location(ChannelId channel_id, const DialogLocation &location, Promise<Unit> &&promise);
 
   void set_channel_slow_mode_delay(DialogId dialog_id, int32 slow_mode_delay, Promise<Unit> &&promise);
 
@@ -986,8 +983,6 @@ class ChatManager final : public Actor {
 
   bool inactive_channel_ids_inited_ = false;
   vector<ChannelId> inactive_channel_ids_;
-
-  FlatHashSet<ChannelId, ChannelIdHash> joined_broadcast_channel_ids_;
 
   FlatHashMap<ChatId, vector<Promise<Unit>>, ChatIdHash> load_chat_from_database_queries_;
   FlatHashSet<ChatId, ChatIdHash> loaded_from_database_chats_;

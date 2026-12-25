@@ -31,6 +31,7 @@
 #include "td/telegram/misc.h"
 #include "td/telegram/OptionManager.h"
 #include "td/telegram/ReportReason.h"
+#include "td/telegram/SavedMessagesManager.h"
 #include "td/telegram/SecretChatId.h"
 #include "td/telegram/SecretChatsManager.h"
 #include "td/telegram/StickerPhotoSize.h"
@@ -88,7 +89,6 @@ class CheckUsernameQuery final : public Td::ResultHandler {
 class CheckChannelUsernameQuery final : public Td::ResultHandler {
   Promise<bool> promise_;
   ChannelId channel_id_;
-  string username_;
 
  public:
   explicit CheckChannelUsernameQuery(Promise<bool> &&promise) : promise_(std::move(promise)) {
@@ -1171,10 +1171,10 @@ class ToggleDialogUnreadMarkQuery final : public Td::ResultHandler {
       if (parent_input_peer == nullptr) {
         return on_error(Status::Error(400, "Can't access the chat"));
       }
-      input_peer = saved_messages_topic_id.get_input_dialog_peer(td_);
-      if (input_peer == nullptr) {
+      if (!saved_messages_topic_id.have_input_peer(td_)) {
         return on_error(Status::Error(400, "Can't access the topic"));
       }
+      input_peer = saved_messages_topic_id.get_input_dialog_peer(td_);
     } else {
       input_peer = td_->dialog_manager_->get_input_dialog_peer(dialog_id, AccessRights::Read);
       if (input_peer == nullptr) {
@@ -1208,7 +1208,12 @@ class ToggleDialogUnreadMarkQuery final : public Td::ResultHandler {
       LOG(ERROR) << "Receive error for ToggleDialogUnreadMarkQuery: " << status;
     }
     if (!G()->close_flag()) {
-      td_->messages_manager_->on_update_dialog_is_marked_as_unread(dialog_id_, !is_marked_as_unread_);
+      if (saved_messages_topic_id_.is_valid()) {
+        td_->saved_messages_manager_->on_update_topic_is_marked_as_unread(dialog_id_, saved_messages_topic_id_,
+                                                                          !is_marked_as_unread_);
+      } else {
+        td_->messages_manager_->on_update_dialog_is_marked_as_unread(dialog_id_, !is_marked_as_unread_);
+      }
     }
     promise_.set_error(std::move(status));
   }
@@ -1217,7 +1222,6 @@ class ToggleDialogUnreadMarkQuery final : public Td::ResultHandler {
 class ToggleDialogPinQuery final : public Td::ResultHandler {
   Promise<Unit> promise_;
   DialogId dialog_id_;
-  bool is_pinned_;
 
  public:
   explicit ToggleDialogPinQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
@@ -1225,7 +1229,6 @@ class ToggleDialogPinQuery final : public Td::ResultHandler {
 
   void send(DialogId dialog_id, bool is_pinned) {
     dialog_id_ = dialog_id;
-    is_pinned_ = is_pinned;
 
     auto input_peer = td_->dialog_manager_->get_input_dialog_peer(dialog_id, AccessRights::Read);
     if (input_peer == nullptr) {
@@ -1491,8 +1494,13 @@ tl_object_ptr<telegram_api::InputDialogPeer> DialogManager::get_input_dialog_pee
     case DialogType::User:
     case DialogType::Chat:
     case DialogType::Channel:
-    case DialogType::None:
-      return make_tl_object<telegram_api::inputDialogPeer>(get_input_peer(dialog_id, access_rights));
+    case DialogType::None: {
+      auto input_peer = get_input_peer(dialog_id, access_rights);
+      if (input_peer == nullptr) {
+        return nullptr;
+      }
+      return make_tl_object<telegram_api::inputDialogPeer>(std::move(input_peer));
+    }
     case DialogType::SecretChat:
       return nullptr;
     default:
@@ -1885,8 +1893,9 @@ std::pair<int32, vector<DialogId>> DialogManager::search_dialogs(
   LOG(INFO) << "Search chats with query \"" << query << "\" and limit " << limit;
   CHECK(!td_->auth_manager_->is_bot());
 
-  if (limit < 0) {
-    promise.set_error(400, "Limit must be non-negative");
+  auto limit_status = check_limit(limit, true);
+  if (limit_status.is_error()) {
+    promise.set_error(std::move(limit_status));
     return {};
   }
   if (query.empty()) {
@@ -1916,6 +1925,11 @@ std::pair<int32, vector<DialogId>> DialogManager::search_dialogs(
 std::pair<int32, vector<DialogId>> DialogManager::search_recently_found_dialogs(
     const string &query, const td_api::object_ptr<td_api::SearchChatTypeFilter> &chat_type_filter, int32 limit,
     Promise<Unit> &&promise) {
+  auto limit_status = check_limit(limit, true);
+  if (limit_status.is_error()) {
+    promise.set_error(std::move(limit_status));
+    return {};
+  }
   auto type_filter = get_dialog_type_filter(chat_type_filter);
   auto result = recently_found_dialogs_.get_dialogs(query.empty() && type_filter == DialogTypeFilter::None ? limit : 50,
                                                     std::move(promise));
@@ -1965,6 +1979,11 @@ void DialogManager::clear_recently_found_dialogs() {
 
 std::pair<int32, vector<DialogId>> DialogManager::get_recently_opened_dialogs(int32 limit, Promise<Unit> &&promise) {
   CHECK(!td_->auth_manager_->is_bot());
+  auto limit_status = check_limit(limit, true);
+  if (limit_status.is_error()) {
+    promise.set_error(std::move(limit_status));
+    return {};
+  }
   return recently_opened_dialogs_.get_dialogs(limit, std::move(promise));
 }
 
@@ -2007,11 +2026,6 @@ bool DialogManager::is_group_dialog(DialogId dialog_id) const {
 bool DialogManager::is_forum_channel(DialogId dialog_id) const {
   return dialog_id.get_type() == DialogType::Channel &&
          td_->chat_manager_->is_forum_channel(dialog_id.get_channel_id());
-}
-
-bool DialogManager::is_forum_tabs_channel(DialogId dialog_id) const {
-  return dialog_id.get_type() == DialogType::Channel &&
-         td_->chat_manager_->is_forum_tabs_channel(dialog_id.get_channel_id());
 }
 
 bool DialogManager::is_monoforum_channel(DialogId dialog_id) const {
@@ -2072,8 +2086,8 @@ bool DialogManager::on_get_dialog_error(DialogId dialog_id, const Status &status
       break;
     case DialogType::Channel: {
       auto channel_id = dialog_id.get_channel_id();
-      if (channel_id.is_regular_channel()) {
-        return td_->chat_manager_->on_get_channel_error(dialog_id.get_channel_id(), status, source);
+      if (!CommunityManager::is_community_channel_id(channel_id)) {
+        return td_->chat_manager_->on_get_channel_error(channel_id, status, source);
       }
       break;
     }
@@ -2607,7 +2621,7 @@ void DialogManager::on_upload_dialog_photo(FileUploadId file_upload_id,
     }
 
     if (is_animation) {
-      CHECK(file_view.get_type() == FileType::Animation);
+      CHECK(is_document_file_type(file_view.get_type()));
       // delete file reference and forcibly reupload the file
       auto file_reference = FileManager::extract_file_reference(main_remote_location->as_input_document());
       td_->file_manager_->delete_file_reference(file_upload_id.get_file_id(), file_reference);
@@ -3530,12 +3544,10 @@ vector<DialogId> DialogManager::search_dialogs_on_server(
   LOG(INFO) << "Search chats on server with query \"" << query << "\" and limit " << limit;
   auto type_filter = get_dialog_type_filter(chat_type_filter);
 
-  if (limit < 0) {
-    promise.set_error(400, "Limit must be non-negative");
+  auto limit_status = check_limit(limit, true, MAX_GET_DIALOGS, true);
+  if (limit_status.is_error()) {
+    promise.set_error(std::move(limit_status));
     return {};
-  }
-  if (limit > MAX_GET_DIALOGS) {
-    limit = MAX_GET_DIALOGS;
   }
 
   if (query.empty()) {
@@ -3705,9 +3717,7 @@ void DialogManager::get_blocked_dialogs(const td_api::object_ptr<td_api::BlockLi
     return promise.set_error(400, "Parameter offset must be non-negative");
   }
 
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
 
   auto block_list_id = BlockListId(block_list);
   if (!block_list_id.is_valid()) {
@@ -4015,7 +4025,8 @@ void DialogManager::on_binlog_events(vector<BinlogEvent> &&events) {
         Dependencies dependencies;
         saved_messages_topic_id.add_dependencies(dependencies);
         dependencies.add_dialog_and_dependencies(dialog_id);
-        if (!dependencies.resolve_force(td_, "ToggleDialogIsMarkedAsUnreadOnServer")) {
+        if (!dependencies.resolve_force(td_, "ToggleDialogIsMarkedAsUnreadOnServer") ||
+            !have_input_peer(dialog_id, true, AccessRights::Read)) {
           binlog_erase(G()->td_db()->get_binlog(), event.id_);
           break;
         }

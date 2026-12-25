@@ -427,7 +427,7 @@ class QuickReplyManager::SendQuickReplyMultiMediaQuery final : public Td::Result
     }
 
     auto ptr = result_ptr.move_as_ok();
-    LOG(INFO) << "Receive result for SendMultiMedia for " << random_ids_ << ": " << to_string(ptr);
+    LOG(INFO) << "Receive result for SendQuickReplyMultiMediaQuery for " << random_ids_ << ": " << to_string(ptr);
     td_->quick_reply_manager_->process_send_quick_reply_updates(shortcut_id_, std::move(ptr), std::move(random_ids_));
   }
 
@@ -563,6 +563,8 @@ class QuickReplyManager::UploadMessageContentCallback final : public MessageQuer
     bool is_edit = m->message_id.is_any_server();
     if (is_edit) {
       manager_->on_failed_edit_quick_reply_message(m->shortcut_id, m->message_id);
+    } else if (m->media_album_id != 0) {
+      manager_->on_upload_album_message_finished(m->media_album_id, m->shortcut_id, m->message_id, std::move(error));
     } else {
       manager_->on_failed_send_quick_reply_messages(m->shortcut_id, {m->random_id}, std::move(error));
     }
@@ -895,7 +897,7 @@ unique_ptr<QuickReplyManager::QuickReplyMessage> QuickReplyManager::create_messa
         LOG(ERROR) << "Receive invalid quick reply " << shortcut_id << " from " << source;
         break;
       }
-      if (!message_id.is_server()) {
+      if (!message_id.is_server() || message_id == MessageId::max()) {
         LOG(ERROR) << "Receive invalid " << message_id << " in quick reply " << shortcut_id << " from " << source;
         break;
       }
@@ -1015,7 +1017,8 @@ void QuickReplyManager::add_quick_reply_message_dependencies(Dependencies &depen
 
 bool QuickReplyManager::can_edit_quick_reply_message(const QuickReplyMessage *m) const {
   return m->message_id.is_server() && !m->via_bot_user_id.is_valid() &&
-         is_editable_message_content(m->content->get_type()) && m->content->get_type() != MessageContentType::Game;
+         is_editable_message_content(m->content->get_type()) && m->content->get_type() != MessageContentType::Game &&
+         m->content->get_type() != MessageContentType::Widget;
 }
 
 bool QuickReplyManager::can_resend_quick_reply_message(const QuickReplyMessage *m) const {
@@ -1063,8 +1066,7 @@ td_api::object_ptr<td_api::quickReplyMessage> QuickReplyManager::get_quick_reply
   return td_api::make_object<td_api::quickReplyMessage>(
       m->message_id.get(), get_message_sending_state_object(m), can_be_edited, m->reply_to_message_id.get(),
       td_->user_manager_->get_user_id_object(m->via_bot_user_id, "via_bot_user_id"), m->media_album_id,
-      get_quick_reply_message_message_content_object(m),
-      get_reply_markup_object(td_->user_manager_.get(), m->reply_markup));
+      get_quick_reply_message_message_content_object(m), get_reply_markup_object(td_, m->reply_markup));
 }
 
 int32 QuickReplyManager::get_shortcut_message_count(const Shortcut *s) {
@@ -1230,16 +1232,7 @@ void QuickReplyManager::on_reload_quick_reply_shortcuts(
               if (shortcut->name_ == old_shortcut->name_) {
                 LOG(INFO) << "Move local messages from " << old_shortcut->shortcut_id_ << " to "
                           << shortcut->shortcut_id_;
-                CHECK(shortcut->local_total_count_ == 0);
-                shortcut->local_total_count_ = static_cast<int32>(old_shortcut->messages_.size());
-                for (auto &message : old_shortcut->messages_) {
-                  CHECK(message->shortcut_id == shortcut_id);
-                  unregister_message_content(message.get(), "on_reload_quick_reply_shortcuts 2");
-                  message->shortcut_id = shortcut->shortcut_id_;
-                  register_message_content(message.get(), "on_reload_quick_reply_shortcuts 3");
-                }
-                append(shortcut->messages_, std::move(old_shortcut->messages_));
-                sort_quick_reply_messages(shortcut->messages_);
+                move_local_messages(old_shortcut, shortcut.get(), "on_reload_quick_reply_shortcuts 2");
                 send_update_quick_reply_shortcut_deleted(old_shortcut);
                 changed_shortcut_ids.push_back(shortcut->shortcut_id_);
                 changed_message_shortcut_ids.push_back(shortcut->shortcut_id_);
@@ -1257,6 +1250,7 @@ void QuickReplyManager::on_reload_quick_reply_shortcuts(
           shortcut->server_total_count_ = 0;
           shortcut->local_total_count_ = static_cast<int32>(old_shortcut->messages_.size());
           shortcut->messages_ = std::move(old_shortcut->messages_);
+          shortcut->last_assigned_message_id_ = old_shortcut->last_assigned_message_id_;
           if (is_changed) {
             changed_shortcut_ids.push_back(shortcut->shortcut_id_);
             changed_message_shortcut_ids.push_back(shortcut->shortcut_id_);
@@ -1334,6 +1328,7 @@ void QuickReplyManager::set_quick_reply_shortcut_name(QuickReplyShortcutId short
   if (shortcut == nullptr) {
     return promise.set_error(400, "Shortcut not found");
   }
+  shortcut_id = shortcut->shortcut_id_;
   if (check_shortcut_name(name).is_error()) {
     return promise.set_error(400, "Shortcut name is invalid");
   }
@@ -1376,6 +1371,7 @@ void QuickReplyManager::delete_quick_reply_shortcut(QuickReplyShortcutId shortcu
   if (it == shortcuts_.shortcuts_.end()) {
     return promise.set_error(400, "Shortcut not found");
   }
+  shortcut_id = (*it)->shortcut_id_;
   send_update_quick_reply_shortcut_deleted(it->get());
 
   for (auto &message : (*it)->messages_) {
@@ -1410,11 +1406,12 @@ void QuickReplyManager::reorder_quick_reply_shortcuts(const vector<QuickReplySho
   load_quick_reply_shortcuts();
   FlatHashSet<QuickReplyShortcutId, QuickReplyShortcutIdHash> unique_shortcut_ids;
   for (const auto &shortcut_id : shortcut_ids) {
-    if (get_shortcut(shortcut_id) == nullptr) {
+    const auto *shortcut = get_shortcut(shortcut_id);
+    if (shortcut == nullptr) {
       return promise.set_error(400, "Shortcut not found");
     }
-    CHECK(shortcut_id.is_valid());
-    unique_shortcut_ids.insert(shortcut_id);
+    CHECK(shortcut->shortcut_id_.is_valid());
+    unique_shortcut_ids.insert(shortcut->shortcut_id_);
   }
   if (unique_shortcut_ids.size() != shortcut_ids.size()) {
     return promise.set_error(400, "Duplicate shortcut identifiers specified");
@@ -1616,6 +1613,7 @@ void QuickReplyManager::delete_quick_reply_shortcut_messages(QuickReplyShortcutI
   if (message_ids.empty()) {
     return promise.set_value(Unit());
   }
+  shortcut_id = s->shortcut_id_;
 
   vector<MessageId> deleted_server_message_ids;
   for (auto &message_id : message_ids) {
@@ -1637,7 +1635,7 @@ void QuickReplyManager::delete_quick_reply_shortcut_messages(QuickReplyShortcutI
 void QuickReplyManager::delete_quick_reply_messages_on_server(QuickReplyShortcutId shortcut_id,
                                                               const vector<MessageId> &message_ids,
                                                               Promise<Unit> &&promise) {
-  if (message_ids.empty()) {
+  if (message_ids.empty() || !shortcut_id.is_server()) {
     return promise.set_value(Unit());
   }
   td_->create_handler<DeleteQuickReplyMessagesQuery>(std::move(promise))->send(shortcut_id, message_ids);
@@ -1744,26 +1742,18 @@ void QuickReplyManager::process_send_quick_reply_updates(QuickReplyShortcutId sh
     if (it != shortcuts_.shortcuts_.end() && (*it)->shortcut_id_ == shortcut_id) {
       send_update_quick_reply_shortcut_deleted(it->get());
 
-      for (auto &message : (*it)->messages_) {
-        CHECK(message->shortcut_id == shortcut_id);
-        unregister_message_content(message.get(), "process_send_quick_reply_updates 1");
-        message->shortcut_id = new_shortcut_id;
-        register_message_content(message.get(), "process_send_quick_reply_updates 1");
-      }
-
       auto *s = get_shortcut(new_shortcut_id);
       if (s == nullptr) {
+        for (auto &message : (*it)->messages_) {
+          CHECK(message->shortcut_id == shortcut_id);
+          unregister_message_content(message.get(), "process_send_quick_reply_updates 1");
+          message->shortcut_id = new_shortcut_id;
+          register_message_content(message.get(), "process_send_quick_reply_updates 1");
+        }
         (*it)->shortcut_id_ = new_shortcut_id;
         is_shortcut_new = true;
       } else {
-        if ((*it)->last_assigned_message_id_ > s->last_assigned_message_id_) {
-          s->last_assigned_message_id_ = (*it)->last_assigned_message_id_;
-        }
-        for (auto &message : (*it)->messages_) {
-          CHECK(!message->message_id.is_server());
-          s->messages_.push_back(std::move(message));
-          s->local_total_count_++;
-        }
+        move_local_messages(it->get(), s, "process_send_quick_reply_updates 1");
         shortcuts_.shortcuts_.erase(it);
       }
       persistent_shortcut_ids_[shortcut_id] = new_shortcut_id;
@@ -1775,8 +1765,10 @@ void QuickReplyManager::process_send_quick_reply_updates(QuickReplyShortcutId sh
   }
   auto *s = get_shortcut(shortcut_id);
   if (s == nullptr) {
+    // the shortcut was deleted while the messages were sent, but the messages could have been moved to another shortcut
     reload_quick_reply_shortcuts();
-    return;  // the shortcut was deleted while the message was sent
+    return on_failed_send_quick_reply_messages(shortcut_id, std::move(random_ids),
+                                               Status::Error(400, "Shortcut was deleted"));
   }
 
   for (auto &random_id : random_ids) {
@@ -1865,8 +1857,12 @@ void QuickReplyManager::on_failed_send_quick_reply_messages(QuickReplyShortcutId
                                                             Status error) {
   auto *s = get_shortcut(shortcut_id);
   if (s == nullptr) {
-    // the shortcut was deleted
-    return;
+    s = get_shortcut_by_random_ids(random_ids);
+    if (s == nullptr) {
+      // the shortcut was deleted
+      return;
+    }
+    shortcut_id = s->shortcut_id_;
   }
 
   for (auto &random_id : random_ids) {
@@ -1893,10 +1889,7 @@ void QuickReplyManager::on_failed_send_quick_reply_messages(QuickReplyShortcutId
         }
         CHECK((*it)->edited_content == nullptr);
         update_failed_to_send_message_content(td_, (*it)->content);
-        auto stake_ton_count = get_message_content_stake_ton_count((*it)->content.get());
-        if (stake_ton_count > 0) {
-          td_->star_manager_->add_pending_owned_ton_count(stake_ton_count, false);
-        }
+        return_message_reserved_funds(it->get());
         register_message_content(it->get(), "on_failed_send_quick_reply_messages");
         cancel_upload_message_content((*it)->upload_id);
         break;
@@ -2108,7 +2101,7 @@ void QuickReplyManager::do_send_message_group(QuickReplyShortcutId shortcut_id, 
   for (size_t i = 0; i < request.message_ids.size(); i++) {
     CHECK(request.is_finished[i]);
     const auto *m = get_message(s, request.message_ids[i]);
-    if (m == nullptr) {
+    if (m == nullptr || m->media_album_id != media_album_id) {
       // skip deleted messages
       continue;
     }
@@ -2155,7 +2148,10 @@ void QuickReplyManager::on_send_media_group_file_reference_error(QuickReplyShort
                                                                  vector<int64> random_ids) {
   auto *s = get_shortcut(shortcut_id);
   if (s == nullptr) {
-    return;
+    s = get_shortcut_by_random_ids(random_ids);
+    if (s == nullptr) {
+      return;
+    }
   }
 
   int64 media_album_id = 0;
@@ -2223,7 +2219,7 @@ Result<td_api::object_ptr<td_api::quickReplyMessages>> QuickReplyManager::resend
       return Status::Error(400, "Message not found");
     }
     if (!m->is_failed_to_send) {
-      return Status::Error(400, "Message is not failed to send");
+      return Status::Error(400, "Message has not failed to be sent");
     }
     if (!can_resend_quick_reply_message(m)) {
       return Status::Error(400, "Message can't be re-sent");
@@ -2288,6 +2284,7 @@ Result<td_api::object_ptr<td_api::quickReplyMessages>> QuickReplyManager::resend
     m->send_error_message = string();
     m->try_resend_at = 0.0;
     register_message_content(m, "resend_message");
+    reserve_message_funds(m);
 
     do_send_message(m);
 
@@ -2485,6 +2482,7 @@ void QuickReplyManager::get_quick_reply_shortcut_messages(QuickReplyShortcutId s
     return promise.set_value(Unit());
   }
 
+  shortcut_id = s->shortcut_id_;
   CHECK(shortcut_id.is_server());
   reload_quick_reply_messages(shortcut_id, std::move(promise));
 }
@@ -2681,7 +2679,7 @@ void QuickReplyManager::on_reload_quick_reply_message(
       td_->chat_manager_->on_get_chats(std::move(messages->chats_), "on_reload_quick_reply_message");
 
       if (messages->messages_.size() > 1u) {
-        LOG(ERROR) << "Receive " << to_string(messages_ptr);
+        LOG(ERROR) << "Receive " << to_string(messages);
         break;
       }
       unique_ptr<QuickReplyMessage> message;
@@ -2753,6 +2751,16 @@ Result<vector<QuickReplyManager::QuickReplyMessageContent>> QuickReplyManager::g
   return std::move(result);
 }
 
+QuickReplyShortcutId QuickReplyManager::get_persistent_shortcut_id(QuickReplyShortcutId shortcut_id) const {
+  if (shortcut_id.is_local()) {
+    auto it = persistent_shortcut_ids_.find(shortcut_id);
+    if (it != persistent_shortcut_ids_.end()) {
+      return it->second;
+    }
+  }
+  return shortcut_id;
+}
+
 QuickReplyManager::Shortcut *QuickReplyManager::get_shortcut(QuickReplyShortcutId shortcut_id) {
   if (!shortcuts_.are_inited_) {
     return nullptr;
@@ -2796,6 +2804,20 @@ QuickReplyManager::Shortcut *QuickReplyManager::get_shortcut(const string &name)
   for (auto &shortcut : shortcuts_.shortcuts_) {
     if (shortcut->name_ == name) {
       return shortcut.get();
+    }
+  }
+  return nullptr;
+}
+
+QuickReplyManager::Shortcut *QuickReplyManager::get_shortcut_by_random_ids(const vector<int64> &random_ids) {
+  if (!shortcuts_.are_inited_) {
+    return nullptr;
+  }
+  for (auto &shortcut : shortcuts_.shortcuts_) {
+    for (const auto &message : shortcut->messages_) {
+      if (message->message_id.is_yet_unsent() && td::contains(random_ids, message->random_id)) {
+        return shortcut.get();
+      }
     }
   }
   return nullptr;
@@ -2992,6 +3014,46 @@ QuickReplyManager::QuickReplyMessage *QuickReplyManager::add_local_message(
   return m;
 }
 
+void QuickReplyManager::move_local_messages(Shortcut *old_shortcut, Shortcut *new_shortcut, const char *source) {
+  CHECK(old_shortcut != nullptr);
+  CHECK(new_shortcut != nullptr);
+  auto &last_message_id = new_shortcut->last_assigned_message_id_;
+  last_message_id = max(last_message_id, old_shortcut->last_assigned_message_id_);
+  for (const auto &message : old_shortcut->messages_) {
+    last_message_id = max(last_message_id, message->message_id);
+  }
+  for (const auto &message : new_shortcut->messages_) {
+    last_message_id = max(last_message_id, message->message_id);
+  }
+
+  for (auto &message : old_shortcut->messages_) {
+    CHECK(message->shortcut_id == old_shortcut->shortcut_id_);
+    auto old_message_id = message->message_id;
+    CHECK(!old_message_id.is_server());
+    unregister_message_content(message.get(), source);
+    message->shortcut_id = new_shortcut->shortcut_id_;
+    if (get_message_it(new_shortcut, old_message_id) != new_shortcut->messages_.end() ||
+        deleted_message_full_ids_.count({new_shortcut->shortcut_id_, old_message_id})) {
+      message->message_id = get_next_message_id(new_shortcut, old_message_id.get_type());
+      if (message->media_album_id != 0) {
+        auto it = pending_message_group_sends_.find(message->media_album_id);
+        if (it != pending_message_group_sends_.end()) {
+          for (auto &message_id : it->second.message_ids) {
+            if (message_id == old_message_id) {
+              message_id = message->message_id;
+            }
+          }
+        }
+      }
+    }
+    register_message_content(message.get(), source);
+    new_shortcut->messages_.push_back(std::move(message));
+    new_shortcut->local_total_count_++;
+  }
+  old_shortcut->messages_.clear();
+  sort_quick_reply_messages(new_shortcut->messages_);
+}
+
 vector<QuickReplyShortcutId> QuickReplyManager::get_shortcut_ids() const {
   return transform(shortcuts_.shortcuts_, [](const unique_ptr<Shortcut> &shortcut) { return shortcut->shortcut_id_; });
 }
@@ -3093,18 +3155,19 @@ void QuickReplyManager::update_shortcut_from(Shortcut *new_shortcut, Shortcut *o
           new_shortcut->messages_.push_back(std::move(old_message));
           new_shortcut->local_total_count_++;
         } else {
-          bool is_deleted = true;
+          unique_ptr<QuickReplyMessage> *new_message_ptr = nullptr;
           for (auto &new_message : new_shortcut->messages_) {
             if (new_message->message_id == old_message->message_id) {
-              update_quick_reply_message(old_message, std::move(new_message));
-              new_message = std::move(old_message);
-              old_message_ids.insert(new_message->message_id);
-              is_deleted = false;
+              new_message_ptr = &new_message;
               break;
             }
           }
-          if (is_deleted) {
+          if (new_message_ptr == nullptr) {
             delete_message_files(old_message.get());
+          } else {
+            update_quick_reply_message(old_message, std::move(*new_message_ptr));
+            *new_message_ptr = std::move(old_message);
+            old_message_ids.insert((*new_message_ptr)->message_id);
           }
         }
       }
@@ -3118,6 +3181,7 @@ void QuickReplyManager::update_shortcut_from(Shortcut *new_shortcut, Shortcut *o
     }
   }
   new_shortcut->local_total_count_ = old_shortcut->local_total_count_;
+  new_shortcut->last_assigned_message_id_ = old_shortcut->last_assigned_message_id_;
   *is_shortcut_changed =
       new_shortcut->messages_.empty() || old_unique_id != get_quick_reply_unique_id(new_shortcut->messages_[0].get()) ||
       new_shortcut->name_ != old_shortcut->name_ || old_message_count != get_shortcut_message_count(new_shortcut);
@@ -3131,7 +3195,7 @@ void QuickReplyManager::save_quick_reply_shortcuts() {
   CHECK(shortcuts_.are_inited_);
   LOG(INFO) << "Save quick reply shortcuts";
   G()->td_db()->get_binlog_pmc()->set(get_quick_reply_shortcuts_database_key(),
-                                      log_event_store(shortcuts_).as_slice().str());
+                                      log_event_store(shortcuts_, false).as_slice().str());
 }
 
 void QuickReplyManager::load_quick_reply_shortcuts() {
@@ -3170,7 +3234,12 @@ void QuickReplyManager::load_quick_reply_shortcuts() {
     if (shortcut->shortcut_id_.get() >= next_local_shortcut_id_) {
       next_local_shortcut_id_ = shortcut->shortcut_id_.get() + 1;
     }
+    if (!shortcut->messages_.empty()) {
+      shortcut->last_assigned_message_id_ = shortcut->messages_.back()->message_id;
+    }
     vector<const QuickReplyMessage *> being_sent_messages;
+    vector<MessageId> failed_edit_message_ids;
+    vector<int64> failed_random_ids;
     for (auto &message : shortcut->messages_) {
       if (message->shortcut_id != shortcut->shortcut_id_) {
         LOG(ERROR) << "Receive quick reply " << message->message_id << " in " << message->shortcut_id << " instead of "
@@ -3184,15 +3253,33 @@ void QuickReplyManager::load_quick_reply_shortcuts() {
           reload_quick_reply_message(shortcut->shortcut_id_, message->message_id, Promise<Unit>());
         }
         if (message->edited_content != nullptr) {
-          being_sent_messages.push_back(message.get());
+          if (can_message_content_have_input_media(td_, message->edited_content.get(), false)) {
+            being_sent_messages.push_back(message.get());
+          } else {
+            LOG(ERROR) << "Can't continue to edit " << message->message_id << " in " << message->shortcut_id << " to "
+                       << message->edited_content->get_type();
+            failed_edit_message_ids.push_back(message->message_id);
+          }
         }
       } else if (message->message_id.is_yet_unsent()) {
-        being_sent_messages.push_back(message.get());
+        if (message->inline_query_id != 0 || can_message_content_have_input_media(td_, message->content.get(), false)) {
+          being_sent_messages.push_back(message.get());
+        } else {
+          LOG(ERROR) << "Can't continue to send " << message->content->get_type() << " to " << message->shortcut_id;
+          failed_random_ids.push_back(message->random_id);
+        }
       }
     }
     // do_send_message can fail immediately and change order of the messages, so it must be called after the traversal
     for (auto *message : being_sent_messages) {
       do_send_message(message);
+    }
+    for (auto message_id : failed_edit_message_ids) {
+      on_failed_edit_quick_reply_message(shortcut->shortcut_id_, message_id);
+    }
+    if (!failed_random_ids.empty()) {
+      on_failed_send_quick_reply_messages(shortcut->shortcut_id_, std::move(failed_random_ids),
+                                          Status::Error(400, "Message content is inaccessible"));
     }
     send_update_quick_reply_shortcut(shortcut.get(), "load_quick_reply_shortcuts");
     send_update_quick_reply_shortcut_messages(shortcut.get(), "load_quick_reply_shortcuts");
@@ -3277,6 +3364,10 @@ vector<FileId> QuickReplyManager::get_message_file_ids(const QuickReplyMessage *
 
 void QuickReplyManager::delete_message_files(const QuickReplyMessage *m) {
   CHECK(m != nullptr);
+  if (m->message_id.is_yet_unsent()) {
+    // the message is deleted before it was sent
+    return_message_reserved_funds(m);
+  }
   cancel_upload_message_content(m->upload_id);
   unregister_message_content(m, "delete_message_files");
   auto file_ids = get_message_file_ids(m);
@@ -3317,10 +3408,21 @@ void QuickReplyManager::register_new_message(const QuickReplyMessage *m, const c
   change_message_files(m, {});
   register_message_content(m, source);
   if (m->message_id.is_yet_unsent()) {
-    auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
-    if (stake_ton_count > 0) {
-      td_->star_manager_->add_pending_owned_ton_count(-stake_ton_count, false);
-    }
+    reserve_message_funds(m);
+  }
+}
+
+void QuickReplyManager::reserve_message_funds(const QuickReplyMessage *m) {
+  auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
+  if (stake_ton_count > 0) {
+    td_->star_manager_->add_pending_owned_ton_count(-stake_ton_count, false);
+  }
+}
+
+void QuickReplyManager::return_message_reserved_funds(const QuickReplyMessage *m) {
+  auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
+  if (stake_ton_count > 0) {
+    td_->star_manager_->add_pending_owned_ton_count(stake_ton_count, false);
   }
 }
 

@@ -95,6 +95,7 @@ class Requests;
 class SavedMessagesManager;
 class SecureManager;
 class SecretChatsManager;
+class SimBindingManager;
 class SponsoredMessageManager;
 class StarGiftManager;
 class StarManager;
@@ -268,6 +269,8 @@ class Td final : public Actor {
   ActorOwn<ReferralProgramManager> referral_program_manager_actor_;
   unique_ptr<SavedMessagesManager> saved_messages_manager_;
   ActorOwn<SavedMessagesManager> saved_messages_manager_actor_;
+  unique_ptr<SimBindingManager> sim_binding_manager_;
+  ActorOwn<SimBindingManager> sim_binding_manager_actor_;
   unique_ptr<SponsoredMessageManager> sponsored_message_manager_;
   ActorOwn<SponsoredMessageManager> sponsored_message_manager_actor_;
   unique_ptr<StarGiftManager> star_gift_manager_;
@@ -421,8 +424,6 @@ class Td final : public Actor {
   vector<std::pair<uint64, td_api::object_ptr<td_api::Function>>> pending_preauthentication_requests_;
 
   vector<std::pair<uint64, td_api::object_ptr<td_api::Function>>> pending_set_parameters_requests_;
-
-  vector<std::pair<uint64, td_api::object_ptr<td_api::Function>>> pending_init_requests_;
 
   template <class T>
   void complete_pending_preauthentication_requests(const T &func);

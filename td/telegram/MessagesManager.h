@@ -289,7 +289,7 @@ class MessagesManager final : public Actor {
 
   void on_update_dialog_business_bot_removed(DialogId dialog_id);
 
-  void on_update_dialog_last_pinned_message_id(DialogId dialog_id, MessageId last_pinned_message_id);
+  void on_update_dialog_last_pinned_message_id(DialogId dialog_id, MessageId pinned_message_id);
 
   void on_update_dialog_background(DialogId dialog_id, telegram_api::object_ptr<telegram_api::WallPaper> &&wallpaper);
 
@@ -403,12 +403,10 @@ class MessagesManager final : public Actor {
 
   void read_history_inbox(DialogId dialog_id, MessageId max_message_id, int32 unread_count, const char *source);
 
-  void read_news_feed_dialogs(DialogFilterId dialog_filter_id, int32 max_date, DialogId max_dialog_id,
-                              MessageId max_message_id);
-
   void read_history_outbox(DialogId dialog_id, MessageId max_message_id, int32 read_date = -1);
 
-  void delete_messages(DialogId dialog_id, const vector<MessageId> &message_ids, bool revoke, Promise<Unit> &&promise);
+  void delete_messages(DialogId dialog_id, const vector<MessageId> &input_message_ids, bool revoke,
+                       Promise<Unit> &&promise);
 
   void on_messages_deleted(DialogId dialog_id, const vector<MessageId> &message_ids);
 
@@ -681,6 +679,9 @@ class MessagesManager final : public Actor {
   void translate_message_rich_message(MessageFullId message_full_id, const string &to_language_code, const string &tone,
                                       Promise<td_api::object_ptr<td_api::richMessage>> &&promise);
 
+  void translate_news_feed_messages(const vector<MessageFullId> &message_full_ids, const string &to_language_code,
+                                    Promise<td_api::object_ptr<td_api::formattedTexts>> &&promise);
+
   bool is_message_edited_recently(MessageFullId message_full_id, int32 seconds);
 
   struct ReportDialogFromActionBar {
@@ -770,8 +771,6 @@ class MessagesManager final : public Actor {
   td_api::object_ptr<td_api::chat> get_chat_object(DialogId dialog_id, const char *source);
 
   td_api::object_ptr<td_api::draftMessage> get_my_dialog_draft_message_object() const;
-
-  unique_ptr<DraftMessage> get_dialog_draft_message(DialogId dialog_id) const;
 
   tl_object_ptr<td_api::messages> get_dialog_history(DialogId dialog_id, MessageId from_message_id, int32 offset,
                                                      int32 limit, int left_tries, bool only_local,
@@ -881,6 +880,10 @@ class MessagesManager final : public Actor {
   td_api::object_ptr<td_api::messages> get_messages_object(int32 total_count,
                                                            const vector<MessageFullId> &message_full_ids,
                                                            bool skip_not_found, const char *source);
+
+  static td_api::object_ptr<td_api::messages> get_messages_object(int32 total_count,
+                                                                  vector<tl_object_ptr<td_api::message>> &&messages,
+                                                                  bool skip_not_found);
 
   void process_pts_update(tl_object_ptr<telegram_api::Update> &&update_ptr);
 
@@ -1868,7 +1871,7 @@ class MessagesManager final : public Actor {
   void update_dialog_pinned_messages_from_updates(DialogId dialog_id, const vector<MessageId> &message_ids,
                                                   bool is_pin);
 
-  bool update_message_is_pinned(Dialog *d, Message *m, bool is_pin, const char *source);
+  bool update_message_is_pinned(Dialog *d, Message *m, bool is_pinned, const char *source);
 
   vector<FileUploadId> *get_message_file_upload_ids(DialogId dialog_id, const Message *m, bool is_thumbnail) const;
 
@@ -1898,7 +1901,7 @@ class MessagesManager final : public Actor {
                                             vector<MessageId> message_ids, vector<int64> random_ids,
                                             Promise<Unit> &&promise);
 
-  void send_forward_message_query(int32 flags, DialogId to_dialog_id, MessageTopic messages_topic,
+  void send_forward_message_query(int32 flags, DialogId to_dialog_id, MessageTopic message_topic,
                                   const MessageInputReplyTo input_reply_to, DialogId from_dialog_id,
                                   telegram_api::object_ptr<telegram_api::InputPeer> as_input_peer, vector<int32> ids,
                                   bool is_ephemeral, MessageId single_message_id, vector<int64> random_ids,
@@ -2031,8 +2034,6 @@ class MessagesManager final : public Actor {
   bool get_message_has_protected_content(DialogId dialog_id, const Message *m) const;
 
   bool can_add_message_offer(DialogId dialog_id, const Message *m, bool only_new, bool only_edit) const;
-
-  bool can_add_message_poll_option(DialogId dialog_id, const Message *m) const;
 
   bool can_add_message_tasks(DialogId dialog_id, const Message *m, int32 task_count) const;
 
@@ -2605,10 +2606,6 @@ class MessagesManager final : public Actor {
   td_api::object_ptr<td_api::message> get_message_object(DialogId dialog_id, const Message *m,
                                                          const char *source) const;
 
-  static td_api::object_ptr<td_api::messages> get_messages_object(int32 total_count,
-                                                                  vector<tl_object_ptr<td_api::message>> &&messages,
-                                                                  bool skip_not_found);
-
   td_api::object_ptr<td_api::updateActiveLiveLocationMessages> get_update_active_live_location_messages_object() const;
 
   static bool need_unread_counter(int64 dialog_order);
@@ -2682,13 +2679,13 @@ class MessagesManager final : public Actor {
 
   void set_dialog_has_bots(Dialog *d, bool has_bots);
 
-  void set_dialog_last_pinned_message_id(Dialog *d, MessageId last_pinned_message_id);
+  void set_dialog_last_pinned_message_id(Dialog *d, MessageId pinned_message_id);
 
   void drop_dialog_last_pinned_message_id(Dialog *d);
 
   void set_dialog_background(Dialog *d, BackgroundInfo &&background_info);
 
-  void set_dialog_chat_theme(Dialog *d, ChatTheme &&chat_theme);
+  void set_dialog_chat_theme(Dialog *d, ChatTheme &&theme);
 
   void set_dialog_pending_join_requests(Dialog *d, int32 pending_join_request_count,
                                         vector<UserId> pending_join_request_user_ids);
@@ -2899,8 +2896,8 @@ class MessagesManager final : public Actor {
   Message *on_get_message_from_database(Dialog *d, const MessageDbDialogMessage &message, bool is_scheduled,
                                         const char *source);
 
-  Message *on_get_message_from_database(Dialog *d, MessageId message_id, const BufferSlice &value, bool is_scheduled,
-                                        const char *source);
+  Message *on_get_message_from_database(Dialog *d, MessageId expected_message_id, const BufferSlice &value,
+                                        bool is_scheduled, const char *source);
 
   vector<MessageId> on_get_messages_from_database(Dialog *d, vector<MessageDbDialogMessage> &&messages,
                                                   MessageId first_message_id, bool &have_error, const char *source);
@@ -3305,8 +3302,6 @@ class MessagesManager final : public Actor {
   std::shared_ptr<UploadMediaCallback> upload_media_callback_;
   std::shared_ptr<UploadThumbnailCallback> upload_thumbnail_callback_;
 
-  double last_channel_pts_jump_warning_time_ = 0;
-
   struct UploadedFileInfo {
     MessageFullId message_full_id;
     int32 media_pos;
@@ -3627,6 +3622,7 @@ class MessagesManager final : public Actor {
   DialogSource sponsored_dialog_source_;
 
   MessageFullId being_readded_message_full_id_;
+  bool is_sent_message_being_deleted_ = false;
 
   DialogId being_added_dialog_id_;
   DialogId being_added_by_new_message_dialog_id_;

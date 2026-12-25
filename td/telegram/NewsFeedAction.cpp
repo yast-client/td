@@ -28,7 +28,7 @@ Result<NewsFeedAction> NewsFeedAction::get_news_feed_action(const td_api::object
       if (file_type == nullptr) {
         return Status::Error(400, "File type must be non-empty");
       }
-      switch (get_file_type(*file_type)) {
+      switch (get_file_type(*file_type, true)) {
         case FileType::Animation:
           return NewsFeedAction(Type::OpenMedia, Slice("gif"));
         case FileType::Audio:
@@ -46,8 +46,6 @@ Result<NewsFeedAction> NewsFeedAction::get_news_feed_action(const td_api::object
           return Status::Error(400, "Unsupported file type specified");
       }
     }
-    case td_api::newsfeedActionHideChat::ID:
-      return NewsFeedAction(Type::HideChat, Slice());
     case td_api::newsfeedActionOpenChat::ID:
       return NewsFeedAction(Type::OpenChat, Slice());
     case td_api::newsfeedActionOpenMessage::ID:
@@ -69,8 +67,6 @@ Slice NewsFeedAction::get_action() const {
       return Slice("open_link");
     case Type::OpenMedia:
       return Slice("open_media");
-    case Type::HideChat:
-      return Slice("hide_channel");
     case Type::OpenChat:
       return Slice("open_channel");
     case Type::OpenMessage:

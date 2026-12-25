@@ -763,12 +763,6 @@ bool DialogFilterManager::need_dialog_in_filter(DialogFilterId dialog_filter_id,
   return dialog_filter->need_dialog(td_, dialog_info);
 }
 
-bool DialogFilterManager::need_dialog_in_news_feed(DialogFilterId dialog_filter_id,
-                                                   const DialogFilterDialogInfo &dialog_info) const {
-  const auto *dialog_filter = get_dialog_filter(dialog_filter_id);
-  return dialog_filter != nullptr && dialog_filter->need_news_feed_dialog(dialog_info);
-}
-
 bool DialogFilterManager::is_dialog_pinned(DialogFilterId dialog_filter_id, DialogId dialog_id) const {
   const auto *dialog_filter = get_dialog_filter(dialog_filter_id);
   return dialog_filter != nullptr && dialog_filter->is_dialog_pinned(dialog_id);
@@ -870,8 +864,10 @@ td_api::object_ptr<td_api::chatFolder> DialogFilterManager::get_chat_folder_obje
       unknown_dialog_ids.push_back(dialog_id);
       left_dialog_ids.push_back(dialog_id);
     } else {
-      // possible if the chat folder has just been edited from another device
-      LOG(ERROR) << "Can't find " << dialog_id << " from " << dialog_filter_id;
+      if (!DialogFilter::is_community_dialog_id(dialog_id)) {
+        // possible if the chat folder has just been edited from another device
+        LOG(ERROR) << "Can't find " << dialog_id << " from " << dialog_filter_id;
+      }
       unknown_dialog_ids.push_back(dialog_id);
     }
   });
@@ -1524,7 +1520,9 @@ void DialogFilterManager::synchronize_dialog_filters() {
             << DialogFilter::get_dialog_filter_ids(dialog_filters_, main_dialog_list_position_) << " and server "
             << DialogFilter::get_dialog_filter_ids(server_dialog_filters_, server_main_dialog_list_position_);
   for (const auto &server_dialog_filter : server_dialog_filters_) {
-    if (get_dialog_filter(server_dialog_filter->get_dialog_filter_id()) == nullptr) {
+    auto dialog_filter = get_dialog_filter(server_dialog_filter->get_dialog_filter_id());
+    if (dialog_filter == nullptr || dialog_filter->is_empty(true)) {
+      // the folder was deleted or contains only secret chats now
       return delete_dialog_filter_on_server(server_dialog_filter->get_dialog_filter_id(),
                                             server_dialog_filter->is_shareable());
     }
@@ -1629,6 +1627,7 @@ void DialogFilterManager::edit_dialog_filter(DialogFilterId dialog_filter_id,
     return promise.set_error(400, "Can't convert a shareable folder to a non-shareable");
   }
   new_dialog_filter->update_from(*old_dialog_filter);
+  TRY_STATUS_PROMISE(promise, new_dialog_filter->check_limits());  // hidden communities could have been added
   auto chat_folder_info = new_dialog_filter->get_chat_folder_info_object();
 
   if (*new_dialog_filter == *old_dialog_filter) {
@@ -1712,7 +1711,7 @@ void DialogFilterManager::delete_dialog_filter(DialogFilterId dialog_filter_id, 
   }
   for (auto &leave_dialog_id : leave_dialog_ids) {
     if (!dialog_filter->is_dialog_included(leave_dialog_id)) {
-      return promise.set_error(400, "The chat doesn't included in the folder");
+      return promise.set_error(400, "The chat isn't included in the folder");
     }
   }
   if (!leave_dialog_ids.empty()) {
@@ -2005,7 +2004,7 @@ void DialogFilterManager::save_dialog_filters() {
             << " and local chat folders "
             << DialogFilter::get_dialog_filter_ids(dialog_filters_, main_dialog_list_position_);
 
-  G()->td_db()->get_binlog_pmc()->set("dialog_filters", log_event_store(log_event).as_slice().str());
+  G()->td_db()->get_binlog_pmc()->set("dialog_filters", log_event_store(log_event, false).as_slice().str());
 }
 
 void DialogFilterManager::get_dialogs_for_dialog_filter_invite_link(

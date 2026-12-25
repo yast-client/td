@@ -27,6 +27,8 @@
 #include "td/telegram/UpdatesManager.h"
 #include "td/telegram/UserManager.h"
 
+#include "td/actor/SleepActor.h"
+
 #include "td/e2e/e2e_api.h"
 
 #include "td/utils/algorithm.h"
@@ -36,6 +38,7 @@
 #include "td/utils/logging.h"
 #include "td/utils/misc.h"
 #include "td/utils/Random.h"
+#include "td/utils/ScopeGuard.h"
 #include "td/utils/SliceBuilder.h"
 #include "td/utils/StringBuilder.h"
 #include "td/utils/Time.h"
@@ -491,10 +494,19 @@ class GetWalletStakingInfoQuery final : public Td::ResultHandler {
 
     auto info = result_ptr.move_as_ok();
     LOG(INFO) << "Receive result for GetWalletStakingInfoQuery: " << to_string(info);
+    auto get_profit = [flags = info->flags_](int32 mask, int64 profit) {
+      if ((flags & mask) == 0) {
+        return static_cast<int64>(-1);
+      }
+      return max(static_cast<int64>(0), profit);
+    };
     promise_.set_value(td_api::make_object<td_api::tonWalletStakingInfo>(
         info->halted_, info->deposits_closed_, max(0.0, info->apr_), max(static_cast<int64>(0), info->staked_),
         max(static_cast<int64>(0), info->available_), max(static_cast<int64>(0), info->pending_ton_),
-        max(0, info->round_closes_at_)));
+        max(0, info->round_closes_at_),
+        get_profit(telegram_api::walletStakingInfo::DAILY_PROFIT_MASK, info->daily_profit_),
+        get_profit(telegram_api::walletStakingInfo::MONTHLY_PROFIT_MASK, info->monthly_profit_),
+        get_profit(telegram_api::walletStakingInfo::EARNED_TOTAL_MASK, info->earned_total_)));
   }
 
   void on_error(Status status) final {
@@ -652,7 +664,7 @@ class GetTonWalletTransactionQuery final : public Td::ResultHandler {
     }
     if (result->transactions_.size() != 1u) {
       LOG(ERROR) << "Receive " << to_string(result);
-      return on_error(Status::Error(500, "Receive invalid respomse"));
+      return on_error(Status::Error(500, "Receive invalid response"));
     }
 
     promise_.set_value(TonWalletManager::get_ton_wallet_transaction_object(td_, std::move(result->transactions_[0])));
@@ -693,11 +705,13 @@ class SendWalletTransferQuery final : public Td::ResultHandler {
 
     auto result = result_ptr.move_as_ok();
     LOG(INFO) << "Receive result for SendWalletTransferQuery: " << to_string(result);
+    td_->updates_manager_->process_updates_users_and_chats(result.get());
     auto sent_wallet_transaction = UpdatesManager::extract_sent_wallet_transaction(result.get());
     if (sent_wallet_transaction == nullptr) {
       LOG(ERROR) << "Receive " << to_string(result);
       return on_error(Status::Error(500, "Receive no sent wallet transaction"));
     }
+    td_->ton_wallet_manager_->on_wallet_transaction_sent();
     auto transfer_result = td_api::make_object<td_api::tonWalletTransferResult>(
         sent_wallet_transaction->gasless_, sent_wallet_transaction->msg_hash_,
         TonWalletManager::get_ton_wallet_transaction_object(td_, std::move(sent_wallet_transaction->transaction_)));
@@ -1347,7 +1361,7 @@ int32 TonWalletManager::WalletGaslessInfo::try_reset() {
   }
   reset_date_ = 0;
   left_ = static_cast<int32>(
-      min(G()->get_option_integer("ton_wallet_gasless_transfer_daily_count_max", 0), static_cast<int64>(1000000)));
+      min(G()->get_option_integer("ton_wallet_gasless_transfer_daily_count_max"), static_cast<int64>(1000000)));
   return 0;
 }
 
@@ -1564,7 +1578,9 @@ Status TonWalletManager::check_ton_address(Slice address, bool allow_raw) {
     return Status::Error(400, "Invalid address format");
   }
   auto buffer = r_decoded.move_as_ok();
-  CHECK(buffer.size() == 36u);
+  if (buffer.size() != 36u) {
+    return Status::Error(400, "Invalid address format");
+  }
   auto actual_crc = crc16(Slice(buffer).substr(0, 34));
   auto expected_crc = (static_cast<unsigned char>(buffer[34]) << 8) | static_cast<unsigned char>(buffer[35]);
   if (actual_crc != expected_crc) {
@@ -1583,11 +1599,11 @@ void TonWalletManager::on_update_wallet_state(telegram_api::object_ptr<telegram_
     return;
   }
   auto state = WalletState(std::move(wallet_state));
+  next_wallet_state_reload_at_ = Time::now() + 2900;
   if (is_wallet_state_inited_ && state == wallet_state_) {
     return;
   }
   is_wallet_state_inited_ = true;
-  next_wallet_state_reload_at_ = Time::now() + 3500;
   wallet_state_ = std::move(state);
   send_update_ton_wallet_state();
 }
@@ -1611,12 +1627,22 @@ void TonWalletManager::get_wallet_state(Promise<Unit> &&promise) {
 }
 
 void TonWalletManager::reload_wallet_state(Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   get_wallet_state_queries_.push_back(std::move(promise));
   if (get_wallet_state_queries_.size() == 1u) {
     auto query_promise = PromiseCreator::lambda([actor_id = actor_id(this)](Result<Unit> result) {
       send_closure(actor_id, &TonWalletManager::on_get_wallet_state, std::move(result));
     });
     td_->create_handler<GetWalletStateQuery>(std::move(query_promise))->send();
+  }
+}
+
+void TonWalletManager::on_wallet_transaction_sent() {
+  reload_wallet_state(Promise<Unit>());
+  for (auto delay : {1.0, 5.0, 15.0}) {
+    create_actor<SleepActor>("ReloadWalletStateSleepActor", delay, [actor_id = actor_id(this)] {
+      send_closure(actor_id, &TonWalletManager::reload_wallet_state, Promise<Unit>());
+    }).release();
   }
 }
 
@@ -1734,7 +1760,7 @@ void TonWalletManager::do_get_ton_wallet_secret_phrase_with_parts(
   TRY_STATUS_PROMISE(promise, G()->close_status());
   CHECK(!backup_holder_dcs_.dcs_.empty());
   auto query_id = ++current_get_secret_phrase_query_id_;
-  for (auto dc : backup_holder_dcs_.dcs_) {
+  for (const auto &dc : backup_holder_dcs_.dcs_) {
     auto r_private_key_id = tde2e_api::key_generate_temporary_private_key();
     if (r_private_key_id.is_error()) {
       return promise.set_error(400, "Failed to generate encryption key");
@@ -1762,20 +1788,26 @@ Result<BufferSlice> TonWalletManager::encrypt_secret_phrase_part(Slice data, tde
     return Status::Error(400, "Failed to generate encryption key");
   }
   auto private_key_id = r_private_key_id.value();
+  SCOPE_EXIT {
+    tde2e_api::key_destroy(private_key_id);
+  };
   auto public_key = tde2e_api::key_to_public_key(private_key_id).value();
   auto r_key_id = tde2e_api::key_from_ecdh(private_key_id, dc_public_key_id);
   if (r_key_id.is_error()) {
     return Status::Error(400, "Failed to generate shared key");
   }
-  auto r_encrypted_part =
-      tde2e_api::encrypt_message_for_one(r_key_id.value(), PSTRING() << "\x08\xdd\x90\x8b\xd7" << data);
+  auto key_id = r_key_id.value();
+  SCOPE_EXIT {
+    tde2e_api::key_destroy(key_id);
+  };
+  auto r_encrypted_part = tde2e_api::encrypt_message_for_one(key_id, PSTRING() << SECRET_PHRASE_PART_PREFIX << data);
   if (r_encrypted_part.is_error()) {
     return Status::Error(400, "Failed to encrypt phrase part");
   }
   return BufferSlice(PSLICE() << public_key << r_encrypted_part.value());
 }
 
-Result<string> TonWalletManager::descrypt_secret_phrase_part(Slice data, tde2e_api::PrivateKeyId private_key_id) {
+Result<string> TonWalletManager::decrypt_secret_phrase_part(Slice data, tde2e_api::PrivateKeyId private_key_id) {
   if (data.size() != 288) {
     return Status::Error(400, "Receive secret phrase of invalid length");
   }
@@ -1783,20 +1815,37 @@ Result<string> TonWalletManager::descrypt_secret_phrase_part(Slice data, tde2e_a
   if (r_public_key_id.is_error()) {
     return Status::Error(400, "Receive invalid secret phrase public key");
   }
-  auto r_key_id = tde2e_api::key_from_ecdh(private_key_id, r_public_key_id.value());
+  auto public_key_id = r_public_key_id.value();
+  SCOPE_EXIT {
+    tde2e_api::key_destroy(public_key_id);
+  };
+  auto r_key_id = tde2e_api::key_from_ecdh(private_key_id, public_key_id);
   if (r_key_id.is_error()) {
     return Status::Error(400, "Failed to generate shared key");
   }
-  auto r_data = tde2e_api::decrypt_message_for_one(r_key_id.value(), data.substr(32).str());
+  auto key_id = r_key_id.value();
+  SCOPE_EXIT {
+    tde2e_api::key_destroy(key_id);
+  };
+  auto r_data = tde2e_api::decrypt_message_for_one(key_id, data.substr(32).str());
   if (r_data.is_error()) {
     return Status::Error(400, "Failed to decrypt phrase part");
   }
-  return r_data.value().substr(5);
+  Slice decrypted_data = r_data.value();
+  if (decrypted_data.size() != SECRET_PHRASE_PART_PREFIX.size() + MAX_MNEMONIC_BACKUP_SIZE ||
+      !begins_with(decrypted_data, SECRET_PHRASE_PART_PREFIX)) {
+    return Status::Error(400, "Receive invalid secret phrase part");
+  }
+  return decrypted_data.substr(SECRET_PHRASE_PART_PREFIX.size()).str();
 }
 
 void TonWalletManager::on_get_ton_wallet_secret_phrase_part(
     Result<telegram_api::object_ptr<telegram_api::wallet_encryptedSecretPhrasePart>> r_part, uint64 query_id,
     tde2e_api::PrivateKeyId private_key_id) {
+  // the temporary private key is used only for the part
+  SCOPE_EXIT {
+    tde2e_api::key_destroy(private_key_id);
+  };
   auto it = get_secret_phrase_queries_.find(query_id);
   if (it == get_secret_phrase_queries_.end()) {
     return;
@@ -1804,7 +1853,7 @@ void TonWalletManager::on_get_ton_wallet_secret_phrase_part(
   auto &query = it->second;
   string data;
   if (r_part.is_ok()) {
-    auto r_data = descrypt_secret_phrase_part(r_part.ok()->data_.as_slice(), private_key_id);
+    auto r_data = decrypt_secret_phrase_part(r_part.ok()->data_.as_slice(), private_key_id);
     if (r_data.is_error()) {
       r_part = r_data.move_as_error();
     } else {
@@ -1880,7 +1929,7 @@ void TonWalletManager::enable_ton_wallet_backup(const string &secret_phrase,
   }
   for (auto c : secret_phrase) {
     if (!is_alpha(c) && c != ' ') {
-      return promise.set_error(400, "Receive invalid secret phrase");
+      return promise.set_error(400, "Invalid secret phrase specified");
     }
   }
 
@@ -2041,6 +2090,7 @@ void TonWalletManager::on_get_wallet_state(Result<Unit> &&result) {
 void TonWalletManager::get_ton_wallet_transactions(
     const string &offset, int32 limit, td_api::object_ptr<td_api::TransactionDirection> &&direction,
     Promise<td_api::object_ptr<td_api::tonWalletTransactions>> &&promise) {
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   td_->user_manager_->get_me(
       PromiseCreator::lambda([actor_id = actor_id(this), offset, limit, direction = std::move(direction),
                               promise = std::move(promise)](Unit) mutable {
@@ -2131,6 +2181,7 @@ void TonWalletManager::on_get_currency_rates(
 
 void TonWalletManager::get_nfts(const string &offset, int32 limit,
                                 Promise<td_api::object_ptr<td_api::tonNfts>> &&promise) {
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, 20));
   td_->create_handler<GetTonNftsQuery>(std::move(promise))->send(offset, limit);
 }
 
@@ -2149,7 +2200,7 @@ void TonWalletManager::get_ton_wallet_stake_transaction(
     int64 amount, bool stake_all, Promise<td_api::object_ptr<td_api::tonWalletStakingTransaction>> &&promise) {
   if (stake_all) {
     amount = 0;
-  } else if (amount <= 0) {
+  } else if (amount <= 1000000000) {
     return promise.set_error(400, "Invalid amount specified");
   }
   td_->create_handler<StakeWalletQuery>(std::move(promise))->send(amount, stake_all);
@@ -2315,7 +2366,7 @@ void TonWalletManager::perform_ton_center_api_request(const string &endpoint,
                                                       td_api::object_ptr<td_api::TonCenterApiRequestType> &&type,
                                                       Promise<string> &&promise) {
   if (type == nullptr) {
-    return promise.set_error(400, "Item type must be non-empty");
+    return promise.set_error(400, "Request type must be non-empty");
   }
   switch (type->get_id()) {
     case td_api::tonCenterApiRequestTypeGet::ID: {
@@ -2330,7 +2381,7 @@ void TonWalletManager::perform_ton_center_api_request(const string &endpoint,
     case td_api::tonCenterApiRequestTypePost::ID: {
       auto post = td_api::move_object_as<td_api::tonCenterApiRequestTypePost>(type);
       if (!clean_input_string(post->payload_)) {
-        return promise.set_error(400, "Phone number must be encoded in UTF-8");
+        return promise.set_error(400, "Payload must be encoded in UTF-8");
       }
       td_->create_handler<PerformTonCenterApiRequestQuery>(std::move(promise))
           ->send(endpoint, true, string(), post->payload_);

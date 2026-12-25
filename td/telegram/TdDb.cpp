@@ -119,6 +119,9 @@ Status init_binlog(Binlog &binlog, string path, BinlogKeyValue<Binlog> &binlog_p
       case LogEvent::HandlerType::ReadAllPollVotesOnServer:
       case LogEvent::HandlerType::DeleteEphemeralMessageOnServer:
       case LogEvent::HandlerType::DeleteDialogMessagesFromDatabase:
+      case LogEvent::HandlerType::ReadAllTopicMentionsOnServer:
+      case LogEvent::HandlerType::ReadAllTopicReactionsOnServer:
+      case LogEvent::HandlerType::UnpinAllTopicMessagesOnServer:
         events.to_message_query_manager.push_back(event.clone());
         break;
       case LogEvent::HandlerType::SendMessage:
@@ -198,10 +201,6 @@ std::shared_ptr<FileDbInterface> TdDb::get_file_db_shared() {
   return file_db_;
 }
 
-std::shared_ptr<SqliteConnectionSafe> &TdDb::get_sqlite_connection_safe() {
-  return sql_connection_;
-}
-
 BinlogInterface *TdDb::get_binlog_impl(const char *file, int line) {
   LOG_CHECK(binlog_) << G()->close_flag() << " " << file << " " << line;
   return binlog_.get();
@@ -220,11 +219,6 @@ std::shared_ptr<KeyValueSyncInterface> TdDb::get_config_pmc_shared() {
 KeyValueSyncInterface *TdDb::get_binlog_pmc_impl(const char *file, int line) {
   LOG_CHECK(binlog_pmc_) << G()->close_flag() << ' ' << file << ' ' << line;
   return binlog_pmc_.get();
-}
-
-KeyValueSyncInterface *TdDb::get_config_pmc() {
-  CHECK(config_pmc_);
-  return config_pmc_.get();
 }
 
 SqliteKeyValue *TdDb::get_sqlite_sync_pmc() {

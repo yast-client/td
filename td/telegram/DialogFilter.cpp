@@ -7,6 +7,7 @@
 #include "td/telegram/DialogFilter.h"
 
 #include "td/telegram/ChatManager.h"
+#include "td/telegram/CommunityManager.h"
 #include "td/telegram/DialogId.h"
 #include "td/telegram/DialogManager.h"
 #include "td/telegram/Global.h"
@@ -27,7 +28,7 @@
 namespace td {
 
 int32 DialogFilter::get_max_filter_dialogs() {
-  return narrow_cast<int32>(G()->get_option_integer("chat_folder_chosen_chat_count_max", 100));
+  return narrow_cast<int32>(G()->get_option_integer("chat_folder_chosen_chat_count_max"));
 }
 
 unique_ptr<DialogFilter> DialogFilter::get_dialog_filter(
@@ -345,6 +346,31 @@ Status DialogFilter::check_limits() const {
 
 void DialogFilter::update_from(const DialogFilter &old_filter) {
   has_my_invites_ = old_filter.has_my_invites_;
+
+  // communities aren't returned to the app, so they must be kept in the chat folder
+  auto is_old_community = [this](const InputDialogId &input_dialog_id) {
+    auto dialog_id = input_dialog_id.get_dialog_id();
+    return is_community_dialog_id(dialog_id) && !InputDialogId::contains(pinned_dialog_ids_, dialog_id) &&
+           !InputDialogId::contains(included_dialog_ids_, dialog_id) &&
+           !InputDialogId::contains(excluded_dialog_ids_, dialog_id);
+  };
+  for (size_t i = 0; i < old_filter.pinned_dialog_ids_.size(); i++) {
+    // keep pinned communities in their places
+    const auto &input_dialog_id = old_filter.pinned_dialog_ids_[i];
+    if (is_old_community(input_dialog_id)) {
+      pinned_dialog_ids_.insert(pinned_dialog_ids_.begin() + min(i, pinned_dialog_ids_.size()), input_dialog_id);
+    }
+  }
+  for (const auto &input_dialog_id : old_filter.included_dialog_ids_) {
+    if (is_old_community(input_dialog_id)) {
+      included_dialog_ids_.push_back(input_dialog_id);
+    }
+  }
+  for (const auto &input_dialog_id : old_filter.excluded_dialog_ids_) {
+    if (is_old_community(input_dialog_id)) {
+      excluded_dialog_ids_.push_back(input_dialog_id);
+    }
+  }
 }
 
 string DialogFilter::get_emoji_by_icon_name(const string &icon_name) {
@@ -477,14 +503,8 @@ vector<InputDialogId> DialogFilter::get_pinned_input_dialog_ids() const {
 }
 
 bool DialogFilter::is_community_dialog_id(DialogId dialog_id) {
-  if (dialog_id.get_type() != DialogType::Channel) {
-    return false;
-  }
-  auto channel_id = dialog_id.get_channel_id().get();
-  if (G()->is_test_dc()) {
-    return 1500000000000 <= channel_id && channel_id < 1600000000000;
-  }
-  return 1090000000000 <= channel_id && channel_id < 1100000000000;
+  return dialog_id.get_type() == DialogType::Channel &&
+         CommunityManager::is_community_channel_id(dialog_id.get_channel_id());
 }
 
 td_api::object_ptr<td_api::chatFolder> DialogFilter::get_chat_folder_object(
@@ -775,23 +795,6 @@ vector<FolderId> DialogFilter::get_folder_ids() const {
     return {FolderId::main()};
   }
   return {FolderId::main(), FolderId::archive()};
-}
-
-bool DialogFilter::need_news_feed_dialog(const DialogFilterDialogInfo &dialog_info) const {
-  auto dialog_id = dialog_info.dialog_id_;
-  if (is_dialog_included(dialog_id)) {
-    return true;
-  }
-  if (!include_channels_ || InputDialogId::contains(excluded_dialog_ids_, dialog_id)) {
-    return false;
-  }
-  if (exclude_muted_ && dialog_info.is_muted_) {
-    return false;
-  }
-  if (exclude_archived_ && dialog_info.folder_id_ == FolderId::archive()) {
-    return false;
-  }
-  return true;
 }
 
 bool DialogFilter::need_dialog(const Td *td, const DialogFilterDialogInfo &dialog_info) const {

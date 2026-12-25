@@ -221,7 +221,6 @@ class SetBotSettingsQuery final : public Td::ResultHandler {
 
 class GetAdminedBotsQuery final : public Td::ResultHandler {
   Promise<td_api::object_ptr<td_api::users>> promise_;
-  UserId bot_user_id_;
 
  public:
   explicit GetAdminedBotsQuery(Promise<td_api::object_ptr<td_api::users>> &&promise) : promise_(std::move(promise)) {
@@ -948,10 +947,19 @@ void BotInfoManager::allow_bot_to_send_messages(UserId bot_user_id, Promise<Unit
 
 void BotInfoManager::invite_users_to_bot(UserId bot_user_id, const vector<UserId> &user_ids, Promise<Unit> &&promise) {
   TRY_RESULT_PROMISE(promise, input_user, get_bot_input_user(td_, bot_user_id));
-  if (user_ids.empty()) {
+  vector<UserId> unique_user_ids;
+  for (auto user_id : user_ids) {
+    if (!td::contains(unique_user_ids, user_id)) {
+      unique_user_ids.push_back(user_id);
+      if (unique_user_ids.size() > MAX_INVITED_USERS) {
+        return promise.set_error(400, "Too many users specified");
+      }
+    }
+  }
+  if (unique_user_ids.empty()) {
     return promise.set_error(400, "User list must be non-empty");
   }
-  TRY_RESULT_PROMISE(promise, input_users, td_->user_manager_->get_input_users(user_ids));
+  TRY_RESULT_PROMISE(promise, input_users, td_->user_manager_->get_input_users(unique_user_ids));
   td_->create_handler<InviteUsersToBotQuery>(std::move(promise))->send(std::move(input_user), std::move(input_users));
 }
 
@@ -1332,7 +1340,7 @@ void BotInfoManager::reorder_bot_media_previews(UserId bot_user_id, const string
   for (auto file_id : file_ids) {
     auto input_media = get_fake_input_media(FileId(file_id, 0));
     if (input_media == nullptr) {
-      return promise.set_error(400, "Wrong media to delete specified");
+      return promise.set_error(400, "Wrong media to reorder specified");
     }
     input_medias.push_back(std::move(input_media));
   }
@@ -1354,6 +1362,9 @@ void BotInfoManager::delete_bot_media_previews(UserId bot_user_id, const string 
       return promise.set_error(400, "Wrong media to delete specified");
     }
     input_medias.push_back(std::move(input_media));
+  }
+  if (input_medias.empty()) {
+    return promise.set_value(Unit());
   }
   td_->create_handler<DeletePreviewMediaQuery>(std::move(promise))
       ->send(bot_user_id, std::move(input_user), language_code, std::move(input_medias));

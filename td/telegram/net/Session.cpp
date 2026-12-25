@@ -14,9 +14,11 @@
 #include "td/telegram/net/NetQuery.h"
 #include "td/telegram/net/NetQueryDispatcher.h"
 #include "td/telegram/net/NetType.h"
+#include "td/telegram/SimBindingManager.h"
 #include "td/telegram/StateManager.h"
 #include "td/telegram/telegram_api.h"
 #include "td/telegram/UniqueId.h"
+#include "td/telegram/UserManager.h"
 
 #include "td/mtproto/DhCallback.h"
 #include "td/mtproto/Handshake.h"
@@ -84,6 +86,17 @@ class SemaphoreActor final : public Actor {
     action(promise_send_closure(actor_id(this), &SemaphoreActor::finish));
   }
 };
+
+}  // namespace detail
+
+template <>
+class ActorTraits<detail::SemaphoreActor> {
+ public:
+  static constexpr bool need_context = false;
+  static constexpr bool need_start_up = true;
+};
+
+namespace detail {
 
 struct Semaphore {
   explicit Semaphore(size_t capacity) {
@@ -153,11 +166,7 @@ class GenAuthKeyActor final : public Actor {
 
   static TD_THREAD_LOCAL Semaphore *semaphore_;
   Semaphore &get_handshake_semaphore() {
-    auto old_context = set_context(std::make_shared<ActorContext>());
-    auto old_tag = set_tag(string());
     init_thread_local<Semaphore>(semaphore_, 200);
-    set_context(std::move(old_context));
-    set_tag(std::move(old_tag));
     return *semaphore_;
   }
 
@@ -933,7 +942,11 @@ void Session::on_message_result_error(mtproto::MessageId message_id, int error_c
 
   // UNAUTHORIZED
   if (error_code == 401 && message != "SESSION_PASSWORD_NEEDED") {
-    if (auth_data_.use_pfs() && message == Slice("AUTH_KEY_PERM_EMPTY")) {
+    if (message == "SIM_BIND_REQUIRED") {
+      // the session remains authorized, but can't be used until the SIM card is verified
+      error_code = 400;
+      send_closure(G()->sim_binding_manager(), &SimBindingManager::on_sim_bind_required_error);
+    } else if (auth_data_.use_pfs() && message == Slice("AUTH_KEY_PERM_EMPTY")) {
       LOG(INFO) << "Receive AUTH_KEY_PERM_EMPTY in session " << auth_data_.get_session_id() << " for auth key "
                 << auth_data_.get_tmp_auth_key().id();
       // temporary key can be dropped any time
@@ -966,6 +979,9 @@ void Session::on_message_result_error(mtproto::MessageId message_id, int error_c
         on_session_failed(Status::OK());
       }
     }
+  }
+  if (error_code == 420 && message == "FROZEN_METHOD_INVALID") {
+    send_closure(G()->user_manager(), &UserManager::on_frozen_method_invalid_error);
   }
   if (error_code == 400 && (message == "CONNECTION_NOT_INITED" || message == "CONNECTION_LAYER_INVALID")) {
     LOG(WARNING) << "Receive " << message;

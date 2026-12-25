@@ -585,7 +585,6 @@ class FakeSecretChatContext final : public SecretChatActor::Context {
       , close_flag_(std::move(close_flag))
       , master_(std::move(master)) {
     secret_chat_db_ = std::make_shared<SecretChatDb>(key_value_, 1);
-    net_query_creator_.stop_check();  // :(
   }
   mtproto::DhCallback *dh_callback() final {
     return &fake_dh_callback_;
@@ -1448,7 +1447,7 @@ void FakeSecretChatContext::on_read_message(int64, Promise<> promise) {
 }
 
 TEST(Secret, go) {
-  ConcurrentScheduler sched(0, 0);
+  ConcurrentScheduler sched(0);
 
   Status result;
   sched.create_actor_unsafe<Master>(0, "HandshakeTestActor", &result).release();

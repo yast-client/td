@@ -20,6 +20,7 @@
 #include "td/telegram/net/DcId.h"
 #include "td/telegram/net/NetQueryDispatcher.h"
 #include "td/telegram/NewPasswordState.h"
+#include "td/telegram/NewsFeedManager.h"
 #include "td/telegram/NotificationManager.h"
 #include "td/telegram/NotificationSettingsManager.h"
 #include "td/telegram/OnlineManager.h"
@@ -28,6 +29,7 @@
 #include "td/telegram/PromoDataManager.h"
 #include "td/telegram/ReactionManager.h"
 #include "td/telegram/SendCodeHelper.hpp"
+#include "td/telegram/SimBindingManager.h"
 #include "td/telegram/StateManager.h"
 #include "td/telegram/StickersManager.h"
 #include "td/telegram/Td.h"
@@ -340,6 +342,7 @@ AuthManager::AuthManager(int32 api_id, const string &api_hash, ActorShared<> par
     string is_bot_str = G()->td_db()->get_binlog_pmc()->get("auth_is_bot");
     if (is_bot_str == "true") {
       is_bot_ = true;
+      G()->net_query_dispatcher().set_is_bot(true);
     }
     auto my_id = UserManager::load_my_id();
     if (my_id.is_valid()) {
@@ -1516,6 +1519,7 @@ void AuthManager::on_get_authorization(tl_object_ptr<telegram_api::auth_Authoriz
   td_->option_manager_->set_option_integer("authorization_date", G()->unix_time());
   if (was_check_bot_token_) {
     is_bot_ = true;
+    G()->net_query_dispatcher().set_is_bot(true);
     G()->td_db()->get_binlog_pmc()->set("auth_is_bot", "true");
   }
   G()->td_db()->get_binlog_pmc()->set("auth", "ok");
@@ -1536,7 +1540,7 @@ void AuthManager::on_get_authorization(tl_object_ptr<telegram_api::auth_Authoriz
   update_state(State::Ok);
   td_->messages_manager_->on_authorization_success();
   if (!td_->user_manager_->get_my_id().is_valid()) {
-    LOG(ERROR) << "Server didsn't send proper authorization: " << debug;
+    LOG(ERROR) << "Server didn't send proper authorization: " << debug;
     save_app_log(td_, "tdlib.auth", DialogId(static_cast<int64>(1)),
                  telegram_api::make_object<telegram_api::jsonString>(debug), Promise<Unit>());
     on_current_query_error(Status::Error(500, "Server didn't send proper authorization"));
@@ -1556,11 +1560,13 @@ void AuthManager::on_get_authorization(tl_object_ptr<telegram_api::auth_Authoriz
   td_->attach_menu_manager_->init();
   td_->dialog_filter_manager_->on_authorization_success();  // must be after MessagesManager::on_authorization_success()
                                                             // to have folders created
+  td_->news_feed_manager_->on_authorization_success();
   td_->notification_manager_->init();
   td_->notification_settings_manager_->init();
   td_->online_manager_->init();
   td_->promo_data_manager_->init();
   td_->reaction_manager_->init();
+  td_->sim_binding_manager_->on_authorization_success();
   td_->stickers_manager_->init();
   td_->terms_of_service_manager_->init();
   td_->theme_manager_->init();
@@ -1801,7 +1807,7 @@ void AuthManager::save_state() {
       return DbState::wait_registration(api_id_, api_hash_, send_code_helper_, terms_of_service_);
     }
   }();
-  G()->td_db()->get_binlog_pmc()->set("auth_state", log_event_store(db_state).as_slice().str());
+  G()->td_db()->get_binlog_pmc()->set("auth_state", log_event_store(db_state, false).as_slice().str());
 }
 
 }  // namespace td

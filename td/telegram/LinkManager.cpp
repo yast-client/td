@@ -126,6 +126,16 @@ static bool is_valid_upgraded_gift_name(Slice name) {
   return true;
 }
 
+static bool is_valid_gift_auction_id(Slice auction_id) {
+  if (auction_id.empty()) {
+    return false;
+  }
+  if (!check_utf8(auction_id)) {
+    return false;
+  }
+  return true;
+}
+
 static bool is_valid_user_token(Slice token) {
   return !token.empty() && check_utf8(token);
 }
@@ -247,10 +257,10 @@ static string get_ton_connect_query_from_startapp(Slice startapp) {
   }
   string connect_query = "?";
   for (size_t i = 11; i < startapp.size(); i++) {
-    if (startapp[i] == '_' && startapp[i + 1] == '_') {
+    if (startapp[i] == '_' && i + 1 < startapp.size() && startapp[i + 1] == '_') {
       i++;
       connect_query += '=';
-    } else if (startapp[i] == '-' && startapp[i + 1] == '-') {
+    } else if (startapp[i] == '-' && i + 1 < startapp.size() && startapp[i + 1] == '-') {
       i++;
       connect_query += '%';
     } else if (startapp[i] == '-') {
@@ -672,6 +682,9 @@ static Result<td_api::object_ptr<td_api::tonConnectConnectRequest>> get_ton_conn
   }
   auto &request = value.get_object();
   TRY_RESULT(manifest_url, request.get_required_string_field("manifestUrl"));
+  if (!check_utf8(manifest_url)) {
+    return Status::Error(400, "Manifest URL must be encoded in UTF-8");
+  }
   TRY_RESULT(checked_manifest_url, LinkManager::check_link(manifest_url));
   vector<td_api::object_ptr<td_api::TonConnectConnectItem>> connect_items;
   TRY_RESULT(items, request.extract_optional_field("items", JsonValue::Type::Array));
@@ -684,9 +697,15 @@ static Result<td_api::object_ptr<td_api::tonConnectConnectRequest>> get_ton_conn
       TRY_RESULT(item_name, item.get_required_string_field("name"));
       if (item_name == "ton_addr") {
         TRY_RESULT(network, item.get_optional_string_field("network"));
+        if (!check_utf8(network)) {
+          return Status::Error(400, "Network must be encoded in UTF-8");
+        }
         connect_items.push_back(td_api::make_object<td_api::tonConnectConnectItemAddress>(network));
       } else if (item_name == "ton_proof") {
         TRY_RESULT(payload, item.get_required_string_field("payload"));
+        if (!check_utf8(payload)) {
+          return Status::Error(400, "Payload must be encoded in UTF-8");
+        }
         connect_items.push_back(td_api::make_object<td_api::tonConnectConnectItemProof>(payload));
       } else {
         return Status::Error(400, "Invalid connect item");
@@ -1969,7 +1988,7 @@ class RequestUrlOauthQuery final : public Td::ResultHandler {
     switch (result->get_id()) {
       case telegram_api::urlAuthResultRequest::ID: {
         auto request = telegram_api::move_object_as<telegram_api::urlAuthResultRequest>(result);
-        auto bot_user_id = td_->user_manager_->on_get_user(std::move(request->bot_), "RequestUrlAuthQuery");
+        auto bot_user_id = td_->user_manager_->on_get_user(std::move(request->bot_), "RequestUrlOauthQuery");
         if (!bot_user_id.is_valid()) {
           return on_error(Status::Error(500, "Receive invalid bot_user_id"));
         }
@@ -2193,15 +2212,18 @@ Result<string> LinkManager::check_link_impl(Slice link, bool http_only, bool htt
     link.remove_prefix(2);
   }
   TRY_RESULT(http_url, parse_url(link));
+  if (is_tonsite && http_url.has_explicit_protocol_) {
+    return Status::Error("Wrong TON Site URL");
+  }
   if (https_only && (http_url.protocol_ != HttpUrl::Protocol::Https || is_tg || is_ton || is_tonsite)) {
     return Status::Error("Only HTTPS links are allowed");
   }
-  if (is_tg || is_ton || is_tonsite) {
+  if (is_tg || is_ton) {
     if (http_only) {
       return Status::Error("Only HTTP links are allowed");
     }
-    if (tolower_begins_with(link, "http://") || http_url.protocol_ == HttpUrl::Protocol::Https ||
-        !http_url.userinfo_.empty() || http_url.specified_port_ != 0 || http_url.is_ipv6_) {
+    if (http_url.has_explicit_protocol_ || !http_url.userinfo_.empty() || http_url.specified_port_ != 0 ||
+        http_url.is_ipv6_) {
       return Status::Error(is_tg ? Slice("Wrong tg URL") : Slice("Wrong ton URL"));
     }
 
@@ -2211,15 +2233,22 @@ Result<string> LinkManager::check_link_impl(Slice link, bool http_only, bool htt
       query.remove_prefix(1);
     }
     for (auto c : http_url.host_) {
-      if (!is_alnum(c) && c != '-' && c != '_' && !(is_tonsite && c == '.')) {
+      if (!is_alnum(c) && c != '-' && c != '_') {
         return Status::Error("Unallowed characters in URL host");
       }
     }
-    return PSTRING() << (is_tg ? "tg" : (is_tonsite ? "tonsite" : "ton")) << "://" << http_url.host_ << query;
+    return PSTRING() << (is_tg ? "tg" : "ton") << "://" << http_url.host_ << query;
   }
 
   if (http_url.host_.find('.') == string::npos && !http_url.is_ipv6_) {
-    return Status::Error("Wrong HTTP URL");
+    return Status::Error(is_tonsite ? Slice("Wrong TON Site URL") : Slice("Wrong HTTP URL"));
+  }
+  if (is_tonsite) {
+    if (http_only) {
+      return Status::Error("Only HTTP links are allowed");
+    }
+    CHECK(http_url.protocol_ == HttpUrl::Protocol::Http);
+    return PSTRING() << "tonsite://" << Slice(http_url.get_url()).substr(7);
   }
   return http_url.get_url();
 }
@@ -2259,8 +2288,7 @@ LinkManager::LinkInfo LinkManager::get_link_info(Slice link) {
   }
 
   if (is_tg) {
-    if (tolower_begins_with(link, "http://") || http_url.protocol_ == HttpUrl::Protocol::Https ||
-        http_url.specified_port_ != 0) {
+    if (http_url.has_explicit_protocol_ || http_url.specified_port_ != 0) {
       return result;
     }
 
@@ -2479,7 +2507,8 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_tg_link_query(Slice que
           // resolve?domain=<bot_username>&game=<short_name>
           return td::make_unique<InternalLinkGame>(std::move(username), arg.second);
         }
-        if (arg.first == "appname" && is_valid_web_app_name(arg.second)) {
+        if (arg.first == "appname" && is_valid_web_app_name(arg.second) &&
+            is_valid_start_parameter(url_query.get_arg("startapp"))) {
           // resolve?domain=<bot_username>&appname=<app_name>
           // resolve?domain=<bot_username>&appname=<app_name>&startapp=<start_parameter>&mode=compact
           return td::make_unique<InternalLinkWebApp>(std::move(username), arg.second, get_arg("startapp"),
@@ -2825,7 +2854,7 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_tg_link_query(Slice que
     }
   } else if (path.size() == 1 && path[0] == "stargift_auction") {
     auto slug = get_url_query_slug(true, url_query, "stargift_auction");
-    if (!slug.empty()) {
+    if (is_valid_gift_auction_id(slug)) {
       // stargift_auction?slug=<slug>
       return td::make_unique<InternalLinkGiftAuction>(slug);
     }
@@ -2833,7 +2862,8 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_tg_link_query(Slice que
     // newbot?manager=<manager_bot_username>&username=<new_bot_username>&name=<new_bot_name>
     auto manager_bot_username = get_arg("manager");
     auto new_bot_username = get_arg("username");
-    if (is_valid_username(manager_bot_username) && (new_bot_username.empty() || is_valid_username(new_bot_username))) {
+    if (is_valid_username(manager_bot_username) && (new_bot_username.empty() || is_valid_username(new_bot_username)) &&
+        check_utf8(url_query.get_arg("name"))) {
       return td::make_unique<InternalLinkRequestManagedBot>(std::move(manager_bot_username),
                                                             std::move(new_bot_username), get_arg("name"));
     }
@@ -2919,7 +2949,7 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_t_me_link_query(Slice q
     }
   } else if (path[0] == "auction") {
     auto slug = get_url_query_slug(false, url_query, "auction");
-    if (!slug.empty()) {
+    if (is_valid_gift_auction_id(slug)) {
       // /auction/<slug>
       return td::make_unique<InternalLinkGiftAuction>(slug);
     }
@@ -3097,16 +3127,17 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_t_me_link_query(Slice q
       return get_internal_link_message_draft(get_arg("url"), get_arg("text"));
     }
   } else if (path[0] == "iv") {
-    if (path.size() == 1 && has_arg("url")) {
+    if (path.size() == 1 && has_arg("url") && check_utf8(url_query.get_arg("url"))) {
       // /iv?url=<url>&rhash=<rhash>
       return td::make_unique<InternalLinkInstantView>(
           PSTRING() << get_t_me_url() << "iv" << copy_arg("url") << copy_arg("rhash"), get_arg("url"));
     }
   } else if (path.size() >= 3u && path[0] == "newbot" && is_valid_username(path[1]) &&
-             (path[2].empty() || is_valid_username(path[2]))) {
+             (path[2].empty() || is_valid_username(path[2])) && check_utf8(url_query.get_arg("name"))) {
     // /newbot/<manager_bot_username>/<new_bot_username>?name=<new_bot_name>
     return td::make_unique<InternalLinkRequestManagedBot>(string(path[1]), string(path[2]), get_arg("name"));
-  } else if (path.size() == 2u && path[0] == "newbot" && is_valid_username(path[1])) {
+  } else if (path.size() == 2u && path[0] == "newbot" && is_valid_username(path[1]) &&
+             check_utf8(url_query.get_arg("name"))) {
     // /newbot/<manager_bot_username>?name=<new_bot_name>
     return td::make_unique<InternalLinkRequestManagedBot>(string(path[1]), string(), get_arg("name"));
   } else if (path.size() == 2u && path[0] == "botinvite" && is_valid_username(path[1])) {
@@ -3157,7 +3188,7 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_t_me_link_query(Slice q
       // /<username>/a/<story_album_id>
       return td::make_unique<InternalLinkStoryAlbum>(std::move(username), StoryAlbumId(to_integer<int32>(path[2])));
     }
-    if (path.size() == 2 && is_valid_web_app_name(path[1])) {
+    if (path.size() == 2 && is_valid_web_app_name(path[1]) && is_valid_start_parameter(url_query.get_arg("startapp"))) {
       // /<username>/<web_app_name>
       // /<username>/<web_app_name>?startapp=<start_parameter>&mode=compact
       return td::make_unique<InternalLinkWebApp>(std::move(username), path[1], get_arg("startapp"), get_arg("mode"));
@@ -3304,14 +3335,23 @@ unique_ptr<LinkManager::InternalLink> LinkManager::get_internal_link_ton_connect
   auto get_arg = [&](Slice name) {
     return url_query.get_arg(name).str();
   };
+  auto dapp_client_id = get_arg("id");
+  auto return_strategy = get_arg("ret");
+  auto rpc_request = get_arg("e");
+  auto trace_id = get_arg("trace_id");
+  if (!check_utf8(dapp_client_id) || !check_utf8(return_strategy) || !check_utf8(rpc_request) ||
+      !check_utf8(trace_id)) {
+    return nullptr;
+  }
   auto r = get_arg("r");
   auto r_connect_request = get_ton_connect_connect_request_object(r);
   if (r_connect_request.is_error()) {
     LOG(INFO) << r_connect_request.error();
     return nullptr;
   }
-  return td::make_unique<InternalLinkTonConnect>(r_version.move_as_ok(), get_arg("id"), std::move(r), get_arg("ret"),
-                                                 get_arg("e"), get_arg("trace_id"));
+  return td::make_unique<InternalLinkTonConnect>(r_version.move_as_ok(), std::move(dapp_client_id), std::move(r),
+                                                 std::move(return_strategy), std::move(rpc_request),
+                                                 std::move(trace_id));
 }
 
 unique_ptr<LinkManager::InternalLink> LinkManager::get_internal_link_passport(
@@ -3335,7 +3375,7 @@ unique_ptr<LinkManager::InternalLink> LinkManager::get_internal_link_passport(
   auto callback_url = get_arg("callback_url");
 
   if (!bot_user_id.is_valid() || scope.empty() || !check_utf8(scope) || public_key.empty() || !check_utf8(public_key) ||
-      nonce.empty() || !check_utf8(nonce)) {
+      nonce.empty() || !check_utf8(nonce) || !check_utf8(callback_url)) {
     if (!allow_unknown) {
       return nullptr;
     }
@@ -3682,7 +3722,7 @@ Result<string> LinkManager::get_internal_link_impl(const td_api::InternalLinkTyp
     }
     case td_api::internalLinkTypeGiftAuction::ID: {
       auto link = static_cast<const td_api::internalLinkTypeGiftAuction *>(type_ptr);
-      if (link->auction_id_.empty()) {
+      if (!is_valid_gift_auction_id(link->auction_id_)) {
         return Status::Error(400, "Invalid gift auction identifier specified");
       }
       if (is_internal) {
@@ -3718,6 +3758,9 @@ Result<string> LinkManager::get_internal_link_impl(const td_api::InternalLinkTyp
       auto link = static_cast<const td_api::internalLinkTypeInstantView *>(type_ptr);
       if (is_internal) {
         return Status::Error("Deep link is unavailable for the link type");
+      }
+      if (!check_utf8(link->url_) || !check_utf8(link->fallback_url_)) {
+        return Status::Error(400, "URL must be encoded in UTF-8");
       }
       auto info = get_link_info(link->url_);
       auto fallback_info = get_link_info(link->fallback_url_);
@@ -3827,6 +3870,9 @@ Result<string> LinkManager::get_internal_link_impl(const td_api::InternalLinkTyp
       if (link->text_ != nullptr) {
         text = link->text_->text_;
       }
+      if (!check_utf8(text)) {
+        return Status::Error(400, "Text must be encoded in UTF-8");
+      }
       string url;
       if (link->contains_link_) {
         std::tie(url, text) = split(text, '\n');
@@ -3913,7 +3959,8 @@ Result<string> LinkManager::get_internal_link_impl(const td_api::InternalLinkTyp
         return Status::Error("Invalid bot user identifier specified");
       }
       if (link->scope_.empty() || !check_utf8(link->scope_) || link->public_key_.empty() ||
-          !check_utf8(link->public_key_) || link->nonce_.empty() || !check_utf8(link->nonce_)) {
+          !check_utf8(link->public_key_) || link->nonce_.empty() || !check_utf8(link->nonce_) ||
+          !check_utf8(link->callback_url_)) {
         return Status::Error("Invalid parameters specified");
       }
       return PSTRING() << "tg://resolve?domain=telegrampassport&bot_id=" << link->bot_user_id_
@@ -4280,6 +4327,13 @@ Result<string> LinkManager::get_internal_link_impl(const td_api::InternalLinkTyp
       if (link->connect_request_ == nullptr) {
         return Status::Error(400, "Connect request must be non-empty");
       }
+      if (!check_utf8(link->connect_request_->manifest_url_)) {
+        return Status::Error(400, "Manifest URL must be encoded in UTF-8");
+      }
+      if (!check_utf8(link->dapp_client_id_) || !check_utf8(link->return_strategy_) ||
+          !check_utf8(link->rpc_request_) || !check_utf8(link->trace_id_)) {
+        return Status::Error(400, "Strings must be encoded in UTF-8");
+      }
       for (auto &item : link->connect_request_->items_) {
         if (item == nullptr) {
           return Status::Error(400, "Connect request item must be non-empty");
@@ -4423,6 +4477,9 @@ Result<string> LinkManager::get_internal_link_impl(const td_api::InternalLinkTyp
       auto link = static_cast<const td_api::internalLinkTypeUnknownDeepLink *>(type_ptr);
       if (!is_internal) {
         return Status::Error("HTTP link is unavailable for the link type");
+      }
+      if (!check_utf8(link->link_)) {
+        return Status::Error(400, "Deep link URL must be encoded in UTF-8");
       }
       auto parsed_link = parse_internal_link(link->link_);
       if (parsed_link == nullptr) {
@@ -4616,7 +4673,7 @@ void LinkManager::get_external_link_info(string &&link, Promise<td_api::object_p
   }
 
   auto url = r_url.move_as_ok();
-  if (!url.userinfo_.empty() || url.is_ipv6_) {
+  if (!url.userinfo_.empty() || url.is_ipv6_ || (is_ton && url.has_explicit_protocol_)) {
     return promise.set_value(std::move(default_result));
   }
   if (is_ton || (url.host_.size() >= 4u && to_lower(url.host_.substr(url.host_.size() - 4)) == ".ton")) {

@@ -597,6 +597,7 @@ WebPageId WebPagesManager::on_get_web_page(tl_object_ptr<telegram_api::WebPage> 
                                                   get_web_page_file_ids(web_page_to_delete), vector<FileId>(),
                                                   "on_get_web_page");
         }
+        unregister_web_page_stories(web_page_to_delete, web_page_id);
         web_pages_.erase(web_page_id);
       }
 
@@ -807,6 +808,18 @@ WebPageId WebPagesManager::on_get_web_page(tl_object_ptr<telegram_api::WebPage> 
   }
 }
 
+void WebPagesManager::unregister_web_page_stories(const WebPage *web_page, WebPageId web_page_id) {
+  for (const auto &story_full_id : web_page->story_full_ids_) {
+    auto it = story_web_pages_.find(story_full_id);
+    if (it != story_web_pages_.end()) {
+      it->second.erase(web_page_id);
+      if (it->second.empty()) {
+        story_web_pages_.erase(it);
+      }
+    }
+  }
+}
+
 void WebPagesManager::update_web_page(unique_ptr<WebPage> web_page, WebPageId web_page_id, bool from_binlog,
                                       bool from_database) {
   LOG(INFO) << "Update " << web_page_id << (from_database ? " from database" : (from_binlog ? " from binlog" : ""));
@@ -843,18 +856,7 @@ void WebPagesManager::update_web_page(unique_ptr<WebPage> web_page, WebPageId we
     }
 
     if (page->story_full_ids_ != web_page->story_full_ids_) {
-      for (const auto &story_full_id : page->story_full_ids_) {
-        auto it = story_web_pages_.find(story_full_id);
-        if (it != story_web_pages_.end()) {
-          it->second.erase(web_page_id);
-          if (it->second.empty()) {
-            story_web_pages_.erase(it);
-          }
-        }
-      }
-      for (const auto &story_full_id : web_page->story_full_ids_) {
-        story_web_pages_[story_full_id].insert(web_page_id);
-      }
+      unregister_web_page_stories(page.get(), web_page_id);
     }
 
     old_instant_view = std::move(page->instant_view_);
@@ -866,6 +868,9 @@ void WebPagesManager::update_web_page(unique_ptr<WebPage> web_page, WebPageId we
       web_page->file_source_id_ = it->second;
       url_to_file_source_id_.erase(it);
     }
+  }
+  for (const auto &story_full_id : web_page->story_full_ids_) {
+    story_web_pages_[story_full_id].insert(web_page_id);
   }
   page = std::move(web_page);
 
@@ -930,14 +935,14 @@ void WebPagesManager::update_web_page_instant_view(WebPageId web_page_id, WebPag
         for (size_t i = 0; i < blocks.size(); i++) {
           LOG(ERROR) << to_string(blocks[i]->get_page_block_object());
           new_instant_view.page_blocks_.push_back(std::move(blocks[i]));
-          log_event_store(new_instant_view);
+          log_event_store(new_instant_view, false);
         }
         UNREACHABLE();
       }
       */
       new_instant_view.was_loaded_from_database_ = true;
       G()->td_db()->get_sqlite_pmc()->set(get_web_page_instant_view_database_key(web_page_id),
-                                          log_event_store(new_instant_view).as_slice().str(), Auto());
+                                          log_event_store(new_instant_view, true).as_slice().str(), Auto());
     }
   }
 }
@@ -977,7 +982,7 @@ void WebPagesManager::on_get_web_page_instant_view_view_count(WebPageId web_page
   if (G()->use_message_database()) {
     LOG(INFO) << "Save instant view of " << web_page_id << " to database after updating view count to " << view_count;
     G()->td_db()->get_sqlite_pmc()->set(get_web_page_instant_view_database_key(web_page_id),
-                                        log_event_store(*instant_view).as_slice().str(), Auto());
+                                        log_event_store(*instant_view, true).as_slice().str(), Auto());
   }
 }
 
@@ -1222,6 +1227,9 @@ void WebPagesManager::get_web_page_preview(td_api::object_ptr<td_api::formattedT
   }
   if (link_preview_options->is_disabled_) {
     return promise.set_value(nullptr);
+  }
+  if (!check_utf8(link_preview_options->url_)) {
+    return promise.set_error(400, "Link preview URL must be encoded in UTF-8");
   }
   auto url = link_preview_options->url_.empty() ? get_first_url(formatted_text).str() : link_preview_options->url_;
   if (url.empty()) {
@@ -2591,7 +2599,7 @@ void WebPagesManager::save_web_page(const WebPage *web_page, WebPageId web_page_
 
   LOG(INFO) << "Save " << web_page_id << " to database";
   G()->td_db()->get_sqlite_pmc()->set(
-      get_web_page_database_key(web_page_id), log_event_store(*web_page).as_slice().str(),
+      get_web_page_database_key(web_page_id), log_event_store(*web_page, true).as_slice().str(),
       PromiseCreator::lambda([actor_id = actor_id(this), web_page_id](Result<> result) {
         send_closure(actor_id, &WebPagesManager::on_save_web_page_to_database, web_page_id, result.is_ok());
       }));

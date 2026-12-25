@@ -5150,10 +5150,6 @@ unique_ptr<MessageContent> create_voice_note_message_content(FileId voice_note_f
   return make_unique<MessageVoiceNote>(voice_note_file_id, FormattedText(), false);
 }
 
-unique_ptr<MessageContent> create_contact_registered_message_content() {
-  return make_unique<MessageContactRegistered>();
-}
-
 unique_ptr<MessageContent> create_gram_transfer_message_content(int64 amount, const string &peer_address,
                                                                 const string &transaction_id, const string &comment,
                                                                 bool is_comment_encrypted) {
@@ -5263,14 +5259,6 @@ static Result<InputMessageContent> create_input_message_content(
     const PathView path_view(suggested_path);
     file_name = path_view.file_name().str();
     mime_type = MimeType::from_extension(path_view.extension());
-    if (!check_utf8(file_name)) {
-      auto extension = path_view.extension();
-      if (!extension.empty() && check_utf8(extension)) {
-        file_name = PSTRING() << "file." << extension;
-      } else {
-        file_name = "file";
-      }
-    }
   }
 
   bool disable_web_page_preview = false;
@@ -5387,6 +5375,9 @@ static Result<InputMessageContent> create_input_message_content(
         return Status::Error(400, "Invalid number of paid media specified");
       }
 
+      if (!clean_input_string(input_paid_media->payload_)) {
+        return Status::Error(400, "Paid media payload must be encoded in UTF-8");
+      }
       content = td::make_unique<MessagePaidMedia>(std::move(extended_media), std::move(caption),
                                                   input_paid_media->star_count_, std::move(input_paid_media->payload_));
       break;
@@ -5434,6 +5425,9 @@ static Result<InputMessageContent> create_input_message_content(
     case td_api::inputMessageSticker::ID: {
       auto input_sticker = static_cast<td_api::inputMessageSticker *>(input_message_content.get());
 
+      if (!clean_input_string(input_sticker->emoji_)) {
+        return Status::Error(400, "Sticker emoji must be encoded in UTF-8");
+      }
       emoji = std::move(input_sticker->emoji_);
 
       td->stickers_manager_->create_sticker(
@@ -5842,7 +5836,10 @@ Result<unique_ptr<MessageContent>> get_input_poll_media(DialogId dialog_id,
   if (input_poll_media_id == td_api::inputPollMediaLink::ID) {
     auto content = td_api::move_object_as<td_api::inputPollMediaLink>(input_poll_media);
     if (!for_option) {
-      return Status::Error(400, "Invalid poll option media content specified");
+      return Status::Error(400, "Invalid poll media content specified");
+    }
+    if (!clean_input_string(content->url_)) {
+      return Status::Error(400, "Poll option link must be encoded in UTF-8");
     }
     if (content->url_.empty()) {
       return Status::Error(400, "Poll option link must be non-empty");
@@ -6483,6 +6480,11 @@ InputMedia get_message_content_multi_input_media(
     const MessageContent *content, Td *td, vector<telegram_api::object_ptr<telegram_api::InputMedia>> &&input_media) {
   CHECK(content != nullptr);
   switch (content->get_type()) {
+    case MessageContentType::Invoice: {
+      const auto *m = static_cast<const MessageInvoice *>(content);
+      CHECK(input_media.size() <= 1u);
+      return m->input_invoice.get_input_media_invoice(td, input_media.empty() ? nullptr : std::move(input_media[0]));
+    }
     case MessageContentType::PaidMedia: {
       const auto *m = static_cast<const MessagePaidMedia *>(content);
       return telegram_api::make_object<telegram_api::inputMediaPaidMedia>(0, m->star_count, std::move(input_media),
@@ -7270,6 +7272,10 @@ int32 get_message_content_index_mask(const MessageContent *content, const Td *td
 vector<unique_ptr<MessageContent>> get_individual_message_contents(Td *td, const MessageContent *content) {
   CHECK(content != nullptr);
   switch (content->get_type()) {
+    case MessageContentType::Invoice: {
+      const auto *m = static_cast<const MessageInvoice *>(content);
+      return m->input_invoice.get_individual_message_contents();
+    }
     case MessageContentType::PaidMedia: {
       const auto *m = static_cast<const MessagePaidMedia *>(content);
       return transform(m->media, [](const MessageExtendedMedia &media) { return media.get_message_content(); });
@@ -7883,16 +7889,6 @@ bool get_message_content_poll_is_closed(const Td *td, const MessageContent *cont
   }
 }
 
-bool get_message_content_poll_can_add_option(const Td *td, const MessageContent *content) {
-  CHECK(content != nullptr);
-  switch (content->get_type()) {
-    case MessageContentType::Poll:
-      return td->poll_manager_->get_poll_can_add_option(static_cast<const MessagePoll *>(content)->poll_id);
-    default:
-      return false;
-  }
-}
-
 bool get_message_content_poll_can_view_stats(const Td *td, const MessageContent *content) {
   CHECK(content != nullptr);
   switch (content->get_type()) {
@@ -7975,16 +7971,6 @@ const Photo *get_message_content_photo(const MessageContent *content) {
   }
 }
 
-const Venue *get_message_content_venue(const MessageContent *content) {
-  CHECK(content != nullptr);
-  switch (content->get_type()) {
-    case MessageContentType::Venue:
-      return &static_cast<const MessageVenue *>(content)->venue;
-    default:
-      return nullptr;
-  }
-}
-
 WebPageId get_message_content_web_page_id(const MessageContent *content) {
   if (content != nullptr && content->get_type() == MessageContentType::Text) {
     return static_cast<const MessageText *>(content)->web_page_id;
@@ -8054,7 +8040,7 @@ static bool need_message_text_changed_warning(const MessageText *old_content, co
       old_content->text.entities[0].offset == 0 &&
       (new_content->text.entities.empty() || new_content->text.entities[0] != old_content->text.entities[0]) &&
       old_content->text.text != new_content->text.text && ends_with(old_content->text.text, new_content->text.text)) {
-    // server has deleted first entity and left-trimed the message
+    // server has deleted first entity and left-trimmed the message
     return false;
   }
   return true;
@@ -10472,7 +10458,7 @@ unique_ptr<MessageContent> get_secret_message_content(
   }
 }
 
-unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
+unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message_text,
                                                telegram_api::object_ptr<telegram_api::richMessage> &&rich_message,
                                                telegram_api::object_ptr<telegram_api::MessageMedia> &&media_ptr,
                                                DialogId owner_dialog_id, int32 message_date, bool is_content_read,
@@ -10490,18 +10476,18 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
   switch (media_ptr == nullptr ? telegram_api::messageMediaEmpty::ID : media_ptr->get_id()) {
     case telegram_api::messageMediaEmpty::ID:
       if (rich_message != nullptr) {
-        if (!message.is_empty()) {
+        if (!message_text.is_empty()) {
           LOG(ERROR) << "Receive both text and rich text in a message from " << owner_dialog_id;
         }
         return td::make_unique<MessageRichText>(RichMessage(td, std::move(rich_message), owner_dialog_id));
       }
-      if (message.is_empty()) {
+      if (message_text.is_empty()) {
         LOG(ERROR) << "Receive empty message text and media from " << source;
       }
-      if (disable_web_page_preview != nullptr && !get_first_url(message).empty()) {
+      if (disable_web_page_preview != nullptr && !get_first_url(message_text).empty()) {
         *disable_web_page_preview = true;
       }
-      return td::make_unique<MessageText>(std::move(message), WebPageId(), false, false, false, string());
+      return td::make_unique<MessageText>(std::move(message_text), WebPageId(), false, false, false, string());
     case telegram_api::messageMediaPhoto::ID: {
       auto media = telegram_api::move_object_as<telegram_api::messageMediaPhoto>(media_ptr);
       if (media->photo_ == nullptr) {
@@ -10529,7 +10515,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
         video_file_id = td->videos_manager_->get_live_photo_video_file_id(std::move(media->video_), owner_dialog_id,
                                                                           is_self_destructing);
       }
-      return make_unique<MessagePhoto>(std::move(photo), video_file_id, std::move(message), media->spoiler_);
+      return make_unique<MessagePhoto>(std::move(photo), video_file_id, std::move(message_text), media->spoiler_);
     }
     case telegram_api::messageMediaDice::ID: {
       auto media = telegram_api::move_object_as<telegram_api::messageMediaDice>(media_ptr);
@@ -10685,17 +10671,17 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
       }
       return get_document_message_content(
           td, telegram_api::move_object_as<telegram_api::document>(document_ptr), owner_dialog_id, is_self_destructing,
-          std::move(message), is_content_read, !media->nopremium_, media->spoiler_, std::move(alternative_file_ids),
-          std::move(hls_file_ids), std::move(storyboard_file_ids), std::move(storyboard_map_file_ids),
-          std::move(video_cover), media->video_timestamp_, nullptr);
+          std::move(message_text), is_content_read, !media->nopremium_, media->spoiler_,
+          std::move(alternative_file_ids), std::move(hls_file_ids), std::move(storyboard_file_ids),
+          std::move(storyboard_map_file_ids), std::move(video_cover), media->video_timestamp_, nullptr);
     }
     case telegram_api::messageMediaGame::ID: {
       auto media = telegram_api::move_object_as<telegram_api::messageMediaGame>(media_ptr);
 
       auto m = make_unique<MessageGame>(
-          Game(td, via_bot_user_id, std::move(media->game_), std::move(message), owner_dialog_id));
+          Game(td, via_bot_user_id, std::move(media->game_), std::move(message_text), owner_dialog_id));
       if (m->game.is_empty()) {
-        message = m->game.get_text();
+        message_text = m->game.get_text();
         break;
       }
       return std::move(m);
@@ -10703,7 +10689,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
     case telegram_api::messageMediaInvoice::ID:
       return td::make_unique<MessageInvoice>(
           InputInvoice(telegram_api::move_object_as<telegram_api::messageMediaInvoice>(media_ptr), td, owner_dialog_id,
-                       std::move(message)));
+                       std::move(message_text)));
     case telegram_api::messageMediaWebPage::ID: {
       auto media = telegram_api::move_object_as<telegram_api::messageMediaWebPage>(media_ptr);
       string web_page_url;
@@ -10716,7 +10702,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
         web_page_url = WebPagesManager::get_web_page_url(media->webpage_);
       }
       auto web_page_id = td->web_pages_manager_->on_get_web_page(std::move(media->webpage_), owner_dialog_id);
-      return td::make_unique<MessageText>(std::move(message), web_page_id, media->force_small_media_,
+      return td::make_unique<MessageText>(std::move(message_text), web_page_id, media->force_small_media_,
                                           media->force_large_media_, media->safe_, std::move(web_page_url));
     }
     case telegram_api::messageMediaPoll::ID: {
@@ -10736,7 +10722,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
           attached_media = nullptr;
         }
       }
-      return make_unique<MessagePoll>(poll_id, std::move(message), std::move(attached_media));
+      return make_unique<MessagePoll>(poll_id, std::move(message_text), std::move(attached_media));
     }
     case telegram_api::messageMediaStory::ID: {
       auto media = telegram_api::move_object_as<telegram_api::messageMediaStory>(media_ptr);
@@ -10813,7 +10799,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
       auto extended_media = transform(std::move(media->extended_media_), [&](auto &&extended_media) {
         return MessageExtendedMedia(td, std::move(extended_media), owner_dialog_id);
       });
-      return td::make_unique<MessagePaidMedia>(std::move(extended_media), std::move(message),
+      return td::make_unique<MessagePaidMedia>(std::move(extended_media), std::move(message_text),
                                                StarManager::get_star_count(media->stars_amount_), string());
     }
     case telegram_api::messageMediaToDo::ID: {
@@ -10833,7 +10819,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
       }
       return td::make_unique<MessageWidget>(max(0, media->width_), max(0, media->height_), std::move(html),
                                             std::move(media->public_data_), media->public_data_hash_,
-                                            std::move(media->chat_data_), media->widget_id_, std::move(message),
+                                            std::move(media->chat_data_), media->widget_id_, std::move(message_text),
                                             media->is_copy_, media->can_query_, media->background_query_);
     }
     case telegram_api::messageMediaUnsupported::ID:
@@ -10846,10 +10832,10 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message,
   }
 
   // explicit empty media message
-  if (disable_web_page_preview != nullptr && !get_first_url(message).empty()) {
+  if (disable_web_page_preview != nullptr && !get_first_url(message_text).empty()) {
     *disable_web_page_preview = true;
   }
-  return td::make_unique<MessageText>(std::move(message), WebPageId(), false, false, false, string());
+  return td::make_unique<MessageText>(std::move(message_text), WebPageId(), false, false, false, string());
 }
 
 unique_ptr<MessageContent> dup_message_content(Td *td, DialogId dialog_id, const MessageContent *content,
@@ -10866,6 +10852,9 @@ unique_ptr<MessageContent> dup_message_content(Td *td, DialogId dialog_id, const
   }
 
   bool to_secret = dialog_id.get_type() == DialogType::SecretChat;
+  if (to_secret && !can_send_message_content_to_secret_chat(content->get_type())) {
+    return nullptr;
+  }
   auto fix_file_id = [dialog_id, to_secret, file_manager = td->file_manager_.get()](FileId file_id) {
     auto file_view = file_manager->get_file_view(file_id);
     if (to_secret && !file_view.is_encrypted_secret()) {
@@ -11486,7 +11475,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
       if (action->from_request_) {
         return td::make_unique<MessageWriteAccessAllowedByRequest>();
       }
-      return td::make_unique<MessageUnsupported>();
+      break;
     }
     case telegram_api::messageActionSecureValuesSent::ID: {
       LOG_IF(ERROR, td->auth_manager_->is_bot()) << "Receive MessageActionSecureValuesSent in " << owner_dialog_id;
@@ -11717,7 +11706,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
         }
       }
       if (shared_dialogs.size() > 1) {
-        for (auto shared_dialog : shared_dialogs) {
+        for (const auto &shared_dialog : shared_dialogs) {
           if (!shared_dialog.is_user()) {
             shared_dialogs.clear();
             break;
@@ -12023,7 +12012,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
       auto action = telegram_api::move_object_as<telegram_api::messageActionNoForwardsRequest>(action_ptr);
       if (!action->prev_value_ || action->new_value_) {
         LOG(ERROR) << "Receive " << to_string(action);
-        return td::make_unique<MessageUnsupported>();
+        break;
       }
       return td::make_unique<MessageNoForwardsRequest>(action->expired_, action->prev_value_, action->new_value_);
     }
@@ -12032,7 +12021,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
       auto reply_to_message_id = replied_message_info.get_same_chat_reply_to_message_id(true);
       if (!reply_to_message_id.is_valid()) {
         LOG(ERROR) << "Receive poll option addition with " << reply_to_message_id << " in " << owner_dialog_id;
-        return td::make_unique<MessageUnsupported>();
+        break;
       }
       vector<std::pair<ChannelId, MinChannel>> min_channels;
       PollOption option(td, std::move(action->answer_), min_channels);
@@ -12043,7 +12032,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
       auto reply_to_message_id = replied_message_info.get_same_chat_reply_to_message_id(true);
       if (!reply_to_message_id.is_valid()) {
         LOG(ERROR) << "Receive poll option deletion with " << reply_to_message_id << " in " << owner_dialog_id;
-        return td::make_unique<MessageUnsupported>();
+        break;
       }
       vector<std::pair<ChannelId, MinChannel>> min_channels;
       PollOption option(td, std::move(action->answer_), min_channels);
@@ -12071,7 +12060,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
       auto community_id = CommunityId(action->community_id_);
       if (!community_id.is_valid()) {
         LOG(ERROR) << "Receive " << to_string(action);
-        community_id = {};
+        break;
       }
       return td::make_unique<MessageChatJoinedViaCommunity>(community_id);
     }
@@ -12132,7 +12121,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
       UNREACHABLE();
   }
   // explicit empty or wrong action
-  return td::make_unique<MessageText>(FormattedText(), WebPageId(), false, false, false, string());
+  return td::make_unique<MessageUnsupported>();
 }
 
 td_api::object_ptr<td_api::MessageContent> get_message_content_object(
@@ -13113,6 +13102,9 @@ td_api::object_ptr<td_api::upgradeGiftResult> get_message_content_upgrade_gift_r
   switch (content->get_type()) {
     case MessageContentType::StarGiftUnique: {
       const auto *m = static_cast<const MessageStarGiftUnique *>(content);
+      if (m->was_refunded) {
+        return nullptr;
+      }
       StarGiftId star_gift_id;
       if (m->owner_dialog_id != DialogId()) {
         star_gift_id = StarGiftId(m->owner_dialog_id, m->saved_id);
@@ -13136,6 +13128,9 @@ td_api::object_ptr<td_api::CraftGiftResult> get_message_content_craft_gift_resul
   switch (content->get_type()) {
     case MessageContentType::StarGiftUnique: {
       const auto *m = static_cast<const MessageStarGiftUnique *>(content);
+      if (m->was_refunded) {
+        return nullptr;
+      }
       StarGiftId star_gift_id = StarGiftId(message_id.get_server_message_id());
       return td_api::make_object<td_api::craftGiftResultSuccess>(m->star_gift.get_upgraded_gift_object(td),
                                                                  star_gift_id.get_star_gift_id());
@@ -13456,6 +13451,13 @@ vector<MessageCover> get_message_content_need_to_upload_covers(Td *td, const Mes
         break;
       }
       return {MessageCover(cover)};
+    }
+    case MessageContentType::Invoice: {
+      auto cover = static_cast<const MessageInvoice *>(content)->input_invoice.get_need_to_upload_cover(td);
+      if (cover.is_empty()) {
+        break;
+      }
+      return {std::move(cover)};
     }
     case MessageContentType::PaidMedia: {
       vector<MessageCover> result;

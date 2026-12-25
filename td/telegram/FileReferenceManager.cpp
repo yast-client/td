@@ -103,7 +103,7 @@ FileReferenceManager::FileReferenceErrorSource FileReferenceManager::get_file_re
         message = message.substr(underscore_pos + 1);
       }
     }
-  } else if (!message.empty() || is_digit(message[0])) {
+  } else if (!message.empty() && is_digit(message[0])) {
     pos = to_integer<size_t>(message);
     auto underscore_pos = message.find('_');
     if (underscore_pos == Slice::npos) {
@@ -706,7 +706,7 @@ void FileReferenceManager::reload_photo(PhotoSizeSource source, Promise<Unit> pr
       auto dialog_id = source.dialog_photo().dialog_id;
       if (dialog_id.get_type() == DialogType::Channel) {
         auto channel_id = dialog_id.get_channel_id();
-        if (!channel_id.is_regular_channel()) {
+        if (CommunityManager::is_community_channel_id(channel_id)) {
           td_->community_manager_->reload_community_full(CommunityId(channel_id.get()), std::move(promise),
                                                          "reload_photo");
           break;

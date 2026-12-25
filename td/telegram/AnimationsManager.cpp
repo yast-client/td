@@ -563,6 +563,9 @@ void AnimationsManager::on_get_saved_animations(
       return on_get_saved_animations_failed(true, Status::Error(500, "Failed to reload saved animations"));
     }
     LOG(INFO) << "Saved animations are not modified";
+    if (!are_saved_animations_loaded_) {
+      on_load_saved_animations_finished({});
+    }
     return;
   }
   CHECK(constructor_id == telegram_api::messages_savedGifs::ID);
@@ -814,7 +817,7 @@ void AnimationsManager::save_saved_animations_to_database() {
   if (G()->use_sqlite_pmc()) {
     LOG(INFO) << "Save saved animations to database";
     AnimationListLogEvent log_event(saved_animation_ids_);
-    G()->td_db()->get_sqlite_pmc()->set("ans", log_event_store(log_event).as_slice().str(), Auto());
+    G()->td_db()->get_sqlite_pmc()->set("ans", log_event_store(log_event, true).as_slice().str(), Auto());
   }
 }
 

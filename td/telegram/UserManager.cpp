@@ -54,6 +54,7 @@
 #include "td/telegram/MessagesManager.h"
 #include "td/telegram/MessageTtl.h"
 #include "td/telegram/misc.h"
+#include "td/telegram/net/NetQueryDispatcher.h"
 #include "td/telegram/NotificationManager.h"
 #include "td/telegram/OnlineManager.h"
 #include "td/telegram/OptionManager.h"
@@ -1065,7 +1066,7 @@ class ToggleUsernameQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     if (status.message() == "USERNAME_NOT_MODIFIED") {
-      return;
+      return promise_.set_value(Unit());
     }
     td_->user_manager_->reload_user(td_->user_manager_->get_my_id(), Promise<Unit>(), "ToggleUsernameQuery");
     promise_.set_error(std::move(status));
@@ -1103,7 +1104,7 @@ class ReorderUsernamesQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     if (status.message() == "USERNAME_NOT_MODIFIED") {
-      return;
+      return promise_.set_value(Unit());
     }
     td_->user_manager_->reload_user(td_->user_manager_->get_my_id(), Promise<Unit>(), "ReorderUsernamesQuery");
     promise_.set_error(std::move(status));
@@ -1146,7 +1147,7 @@ class ToggleBotUsernameQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     if (status.message() == "USERNAME_NOT_MODIFIED") {
-      return;
+      return promise_.set_value(Unit());
     }
     td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "ToggleBotUsernameQuery");
     promise_.set_error(std::move(status));
@@ -1184,7 +1185,7 @@ class AddBotUsernameQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     if (status.message() == "USERNAME_NOT_MODIFIED") {
-      return;
+      return promise_.set_value(Unit());
     }
     td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "AddBotUsernameQuery");
     promise_.set_error(std::move(status));
@@ -1222,7 +1223,7 @@ class RemoveBotUsernameQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     if (status.message() == "USERNAME_NOT_MODIFIED") {
-      return;
+      return promise_.set_value(Unit());
     }
     td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "RemoveBotUsernameQuery");
     promise_.set_error(std::move(status));
@@ -1266,9 +1267,9 @@ class ReorderBotUsernamesQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     if (status.message() == "USERNAME_NOT_MODIFIED") {
-      return;
+      return promise_.set_value(Unit());
     }
-    td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "ReorderUsernamesQuery");
+    td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "ReorderBotUsernamesQuery");
     promise_.set_error(std::move(status));
   }
 };
@@ -1500,6 +1501,7 @@ class GetUserPhotosQuery final : public Td::ResultHandler {
   UserId user_id_;
   int32 offset_;
   int32 limit_;
+  int32 generation_;
 
  public:
   explicit GetUserPhotosQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
@@ -1510,6 +1512,7 @@ class GetUserPhotosQuery final : public Td::ResultHandler {
     user_id_ = user_id;
     offset_ = offset;
     limit_ = limit;
+    generation_ = td_->user_manager_->get_user_photos_generation(user_id);
     send_query(G()->net_query_creator().create(
         telegram_api::photos_getUserPhotos(std::move(input_user), offset, photo_id, limit)));
   }
@@ -1523,19 +1526,23 @@ class GetUserPhotosQuery final : public Td::ResultHandler {
     auto ptr = result_ptr.move_as_ok();
 
     LOG(INFO) << "Receive result for GetUserPhotosQuery: " << to_string(ptr);
+    // must be checked before on_get_users, which can apply the actual profile photo
+    bool is_outdated = generation_ != td_->user_manager_->get_user_photos_generation(user_id_);
     int32 constructor_id = ptr->get_id();
     if (constructor_id == telegram_api::photos_photos::ID) {
       auto photos = move_tl_object_as<telegram_api::photos_photos>(ptr);
 
       td_->user_manager_->on_get_users(std::move(photos->users_), "GetUserPhotosQuery");
       auto photos_size = narrow_cast<int32>(photos->photos_.size());
-      td_->user_manager_->on_get_user_photos(user_id_, offset_, limit_, photos_size, std::move(photos->photos_));
+      td_->user_manager_->on_get_user_photos(user_id_, offset_, limit_, photos_size, std::move(photos->photos_),
+                                             is_outdated);
     } else {
       CHECK(constructor_id == telegram_api::photos_photosSlice::ID);
       auto photos = move_tl_object_as<telegram_api::photos_photosSlice>(ptr);
 
       td_->user_manager_->on_get_users(std::move(photos->users_), "GetUserPhotosQuery slice");
-      td_->user_manager_->on_get_user_photos(user_id_, offset_, limit_, photos->count_, std::move(photos->photos_));
+      td_->user_manager_->on_get_user_photos(user_id_, offset_, limit_, photos->count_, std::move(photos->photos_),
+                                             is_outdated);
     }
 
     promise_.set_value(Unit());
@@ -1645,15 +1652,18 @@ class GetUserSavedMusicQuery final : public Td::ResultHandler {
   UserId user_id_;
   int32 offset_;
   int32 limit_;
+  int32 generation_;
 
  public:
   explicit GetUserSavedMusicQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
   }
 
-  void send(UserId user_id, telegram_api::object_ptr<telegram_api::InputUser> &&input_user, int32 offset, int32 limit) {
+  void send(UserId user_id, telegram_api::object_ptr<telegram_api::InputUser> &&input_user, int32 offset, int32 limit,
+            int32 generation) {
     user_id_ = user_id;
     offset_ = offset;
     limit_ = limit;
+    generation_ = generation;
     send_query(
         G()->net_query_creator().create(telegram_api::users_getSavedMusic(std::move(input_user), offset, limit, 0)));
   }
@@ -1672,7 +1682,7 @@ class GetUserSavedMusicQuery final : public Td::ResultHandler {
     }
     auto saved_music = telegram_api::move_object_as<telegram_api::users_savedMusic>(ptr);
     td_->user_manager_->on_get_user_saved_music(user_id_, offset_, limit_, saved_music->count_,
-                                                std::move(saved_music->documents_));
+                                                std::move(saved_music->documents_), generation_);
 
     promise_.set_value(Unit());
   }
@@ -2131,7 +2141,9 @@ void UserManager::User::parse(ParserT &parser) {
     parse(emoji_status, parser);
   }
   if (has_usernames) {
-    CHECK(!legacy_has_username);
+    if (legacy_has_username) {
+      return parser.set_error("Invalid username flags");
+    }
     parse(usernames, parser);
   }
   if (has_max_active_story_id) {
@@ -2704,6 +2716,9 @@ void UserManager::SecretChat::parse(ParserT &parser) {
   }
   parse(user_id, parser);
   parse(state, parser);
+  if (state < SecretChatState::Unknown || state > SecretChatState::Closed) {
+    return parser.set_error("Invalid secret chat state");
+  }
   parse(ttl, parser);
   parse(date, parser);
   if (parser.version() >= static_cast<int32>(Version::AddKeyHashToSecretChat)) {
@@ -4459,15 +4474,6 @@ void UserManager::on_update_user_full_referral_program_info(UserFull *user_full,
   }
 }
 
-void UserManager::on_update_user_verifier_settings(UserId user_id,
-                                                   unique_ptr<BotVerifierSettings> &&verifier_settings) {
-  UserFull *user_full = get_user_full_force(user_id, "on_update_user_verifier_settings");
-  if (user_full != nullptr) {
-    on_update_user_full_verifier_settings(user_full, std::move(verifier_settings));
-    update_user_full(user_full, user_id, "on_update_user_verifier_settings");
-  }
-}
-
 void UserManager::on_update_user_full_verifier_settings(UserFull *user_full,
                                                         unique_ptr<BotVerifierSettings> &&verifier_settings) {
   CHECK(user_full != nullptr);
@@ -4868,7 +4874,7 @@ void UserManager::on_update_my_ton_wallet_card(unique_ptr<TonWalletCard> &&ton_w
 
 std::pair<int64, int64> UserManager::get_saved_music_document_id(FileId saved_music_file_id, bool from_server) const {
   auto file_view = td_->file_manager_->get_file_view(saved_music_file_id);
-  if (file_view.empty() || file_view.get_type() != FileType::Audio) {
+  if (file_view.empty()) {
     CHECK(!from_server);
     return {};
   }
@@ -4882,6 +4888,13 @@ std::pair<int64, int64> UserManager::get_saved_music_document_id(FileId saved_mu
   if (full_remote_location->is_web()) {
     if (from_server) {
       LOG(ERROR) << "Have a web saved music " << saved_music_file_id;
+    }
+    return {};
+  }
+  // the local file can have another type
+  if (full_remote_location->file_type_ != FileType::Audio) {
+    if (from_server) {
+      LOG(ERROR) << "Saved music " << saved_music_file_id << " has type " << full_remote_location->file_type_;
     }
     return {};
   }
@@ -4995,21 +5008,74 @@ td_api::object_ptr<td_api::updateFreezeState> UserManager::get_update_freeze_sta
 }
 
 void UserManager::on_update_freeze_state(int32 freeze_since_date, int32 freeze_until_date, string freeze_appeal_url) {
-  if (freeze_since_date == freeze_since_date_ && freeze_until_date == freeze_until_date_ &&
-      freeze_appeal_url == freeze_appeal_url_) {
+  bool is_changed = freeze_since_date != freeze_since_date_ || freeze_until_date != freeze_until_date_ ||
+                    freeze_appeal_url != freeze_appeal_url_;
+  if (is_changed) {
+    freeze_since_date_ = freeze_since_date;
+    freeze_until_date_ = freeze_until_date;
+    freeze_appeal_url_ = std::move(freeze_appeal_url);
+    send_closure(G()->td(), &Td::send_update, get_update_freeze_state_object());
+
+    if (freeze_since_date_ > 0) {
+      G()->td_db()->get_binlog_pmc()->set(
+          "freeze_state", PSTRING() << freeze_since_date_ << ' ' << freeze_until_date_ << ' ' << freeze_appeal_url_);
+    } else {
+      G()->td_db()->get_binlog_pmc()->erase("freeze_state");
+    }
+  }
+  if (freeze_since_date_ <= 0 && (is_changed || has_frozen_held_queries_)) {
+    has_frozen_held_queries_ = false;
+    G()->net_query_dispatcher().release_held_queries("FROZEN_METHOD_INVALID");
+  }
+}
+
+void UserManager::on_frozen_method_invalid_error() {
+  has_frozen_held_queries_ = true;
+  if (freeze_since_date_ > 0) {
     return;
   }
-  freeze_since_date_ = freeze_since_date;
-  freeze_until_date_ = freeze_until_date;
-  freeze_appeal_url_ = std::move(freeze_appeal_url);
-  send_closure(G()->td(), &Td::send_update, get_update_freeze_state_object());
+  reload_freeze_state();
+}
 
-  if (freeze_since_date_ > 0) {
-    G()->td_db()->get_binlog_pmc()->set(
-        "freeze_state", PSTRING() << freeze_since_date_ << ' ' << freeze_until_date_ << ' ' << freeze_appeal_url_);
-  } else {
-    G()->td_db()->get_binlog_pmc()->erase("freeze_state");
+void UserManager::reload_freeze_state() {
+  if (G()->close_flag()) {
+    return;
   }
+  if (is_reloading_freeze_state_ || !td_->auth_manager_->is_authorized() || td_->auth_manager_->is_bot()) {
+    return;
+  }
+  auto now = Time::now();
+  if (now < next_freeze_state_reload_time_) {
+    if (!reload_freeze_state_timeout_.has_timeout()) {
+      reload_freeze_state_timeout_.set_callback(UserManager::on_reload_freeze_state_timeout);
+      reload_freeze_state_timeout_.set_callback_data(static_cast<void *>(this));
+      reload_freeze_state_timeout_.set_timeout_at(next_freeze_state_reload_time_);
+    }
+    return;
+  }
+  reload_freeze_state_timeout_.cancel_timeout();
+  is_reloading_freeze_state_ = true;
+  send_closure(G()->config_manager(), &ConfigManager::reload_app_config,
+               PromiseCreator::lambda([actor_id = actor_id(this)](Result<Unit> result) {
+                 send_closure(actor_id, &UserManager::on_reload_freeze_state);
+               }));
+}
+
+void UserManager::on_reload_freeze_state() {
+  is_reloading_freeze_state_ = false;
+  next_freeze_state_reload_time_ = Time::now() + FREEZE_STATE_RELOAD_DELAY;
+  if (freeze_since_date_ <= 0 && has_frozen_held_queries_) {
+    has_frozen_held_queries_ = false;
+    G()->net_query_dispatcher().release_held_queries("FROZEN_METHOD_INVALID");
+  }
+}
+
+void UserManager::on_reload_freeze_state_timeout(void *user_manager_ptr) {
+  if (G()->close_flag()) {
+    return;
+  }
+  auto user_manager = static_cast<UserManager *>(user_manager_ptr);
+  send_closure_later(user_manager->actor_id(user_manager), &UserManager::reload_freeze_state);
 }
 
 void UserManager::invalidate_user_full(UserId user_id) {
@@ -5078,7 +5144,7 @@ string UserManager::get_user_database_key(UserId user_id) {
 }
 
 string UserManager::get_user_database_value(const User *u) {
-  return log_event_store(*u).as_slice().str();
+  return log_event_store(*u, true).as_slice().str();
 }
 
 void UserManager::save_user_to_database(User *u, UserId user_id) {
@@ -6385,7 +6451,7 @@ void UserManager::on_upload_profile_photo(FileUploadId file_upload_id,
 
     // delete file reference and forcibly reupload the file
     if (is_animation) {
-      CHECK(file_view.get_type() == FileType::Animation);
+      CHECK(is_document_file_type(file_view.get_type()));
       LOG_CHECK(main_remote_location->is_common()) << *main_remote_location;
     } else {
       CHECK(file_view.get_type() == FileType::Photo);
@@ -6428,7 +6494,8 @@ void UserManager::on_set_profile_photo(UserId user_id, telegram_api::object_ptr<
   bool is_bot = is_user_bot(user_id);
   bool is_my = (user_id == get_my_id());
   if (is_my && !is_fallback) {
-    delete_my_profile_photo_from_cache(old_photo_id);
+    // the photo could be a suggested or a public photo, which isn't in the list of profile photos
+    delete_my_profile_photo_from_cache(old_photo_id, false);
   }
   bool have_user = false;
   for (const auto &user : photo->users_) {
@@ -6462,6 +6529,9 @@ void UserManager::add_set_profile_photo_to_cache(UserId user_id, Photo &&photo, 
 
   // update photo list
   auto user_photos = user_photos_.get(user_id);
+  if (user_photos != nullptr) {
+    user_photos->generation++;
+  }
   if (is_me && !is_fallback && user_photos != nullptr && user_photos->count != -1 && !photo.is_empty()) {
     if (user_photos->offset == 0) {
       if (user_photos->photos.empty() || user_photos->photos[0].id.get() != photo.id.get()) {
@@ -6529,7 +6599,7 @@ void UserManager::add_set_profile_photo_to_cache(UserId user_id, Photo &&photo, 
   }
 }
 
-bool UserManager::delete_my_profile_photo_from_cache(int64 profile_photo_id) {
+bool UserManager::delete_my_profile_photo_from_cache(int64 profile_photo_id, bool was_in_list) {
   if (profile_photo_id == 0 || profile_photo_id == -2) {
     return false;
   }
@@ -6545,6 +6615,9 @@ bool UserManager::delete_my_profile_photo_from_cache(int64 profile_photo_id) {
 
   // update photo list
   auto user_photos = user_photos_.get(user_id);
+  if (user_photos != nullptr) {
+    user_photos->generation++;
+  }
   if (user_photos != nullptr && user_photos->count > 0) {
     auto old_size = user_photos->photos.size();
     if (td::remove_if(user_photos->photos,
@@ -6559,7 +6632,8 @@ bool UserManager::delete_my_profile_photo_from_cache(int64 profile_photo_id) {
         CHECK(user_photos->photos.empty());
         user_photos->offset = 0;
       }
-    } else if (user_photos->offset == 0 && static_cast<size_t>(user_photos->count) > user_photos->photos.size()) {
+    } else if (was_in_list && user_photos->offset == 0 &&
+               static_cast<size_t>(user_photos->count) > user_photos->photos.size()) {
       // failed to find photo to remove from cache, but offset doesn't need to be adjusted
       user_photos->count--;
     } else {
@@ -6580,6 +6654,12 @@ bool UserManager::delete_my_profile_photo_from_cache(int64 profile_photo_id) {
   bool need_reget_user = false;
   if (is_main_photo_deleted) {
     if (have_new_photo) {
+      if (user_full != nullptr && user_full->photo.id.get() == profile_photo_id) {
+        // update Photo in UserFull first, because do_update_user_photo drops photos, which differ from the new photo
+        LOG(INFO) << "Update full photo of " << user_id << " to " << user_photos->photos[0];
+        user_full->photo = user_photos->photos[0];
+        user_full->is_changed = true;
+      }
       do_update_user_photo(
           u, user_id,
           as_profile_photo(td_->file_manager_.get(), user_id, u->access_hash, user_photos->photos[0], false), false,
@@ -6590,30 +6670,8 @@ bool UserManager::delete_my_profile_photo_from_cache(int64 profile_photo_id) {
     }
     update_user(u, user_id);
 
-    // update Photo in UserFull
+    // reload UserFull; unsuitable photos have already been dropped by do_update_user_photo
     if (user_full != nullptr) {
-      if (!user_full->fallback_photo.is_empty() && user_full->fallback_photo.id.get() == profile_photo_id) {
-        LOG(INFO) << "Drop full public photo of " << user_id;
-        user_full->fallback_photo = Photo();
-        user_full->is_changed = true;
-      } else if (have_new_photo) {
-        if (!user_full->photo.is_empty() && user_full->photo.id.get() == profile_photo_id &&
-            user_photos->photos[0] != user_full->photo) {
-          LOG(INFO) << "Update full photo of " << user_id << " to " << user_photos->photos[0];
-          user_full->photo = user_photos->photos[0];
-          user_full->is_changed = true;
-        }
-      } else {
-        // repair UserFull photo
-        if (!user_full->photo.is_empty()) {
-          user_full->photo = Photo();
-          user_full->is_changed = true;
-        }
-        if (!user_full->fallback_photo.is_empty()) {
-          user_full->fallback_photo = Photo();
-          user_full->is_changed = true;
-        }
-      }
       if (user_full->expires_at > 0.0) {
         user_full->expires_at = 0.0;
         user_full->need_save_to_database = true;
@@ -6663,7 +6721,7 @@ void UserManager::delete_profile_photo(int64 profile_photo_id, bool is_recursive
 }
 
 void UserManager::on_delete_profile_photo(int64 profile_photo_id, Promise<Unit> promise) {
-  bool need_reget_user = delete_my_profile_photo_from_cache(profile_photo_id);
+  bool need_reget_user = delete_my_profile_photo_from_cache(profile_photo_id, true);
   if (need_reget_user && !G()->close_flag()) {
     return reload_user(get_my_id(), std::move(promise), "on_delete_profile_photo");
   }
@@ -6727,7 +6785,17 @@ void UserManager::toggle_user_can_manage_emoji_status(UserId user_id, bool can_m
 void UserManager::set_user_emoji_status(UserId user_id, const unique_ptr<EmojiStatus> &emoji_status,
                                         Promise<Unit> &&promise) {
   TRY_RESULT_PROMISE(promise, input_user, get_input_user(user_id));
-  td_->create_handler<UpdateUserEmojiStatusQuery>(std::move(promise))
+  auto query_promise = PromiseCreator::lambda([actor_id = actor_id(this), user_id,
+                                               emoji_status = EmojiStatus::clone_emoji_status(emoji_status),
+                                               promise = std::move(promise)](Result<Unit> result) mutable {
+    if (result.is_ok()) {
+      send_closure(actor_id, &UserManager::on_set_user_emoji_status, user_id, std::move(emoji_status),
+                   std::move(promise));
+    } else {
+      promise.set_error(result.move_as_error());
+    }
+  });
+  td_->create_handler<UpdateUserEmojiStatusQuery>(std::move(query_promise))
       ->send(user_id, std::move(input_user), emoji_status);
 }
 
@@ -7035,13 +7103,7 @@ void UserManager::set_emoji_status(const unique_ptr<EmojiStatus> &emoji_status, 
 }
 
 void UserManager::on_set_emoji_status(unique_ptr<EmojiStatus> emoji_status, Promise<Unit> &&promise) {
-  auto user_id = get_my_id();
-  User *u = get_user(user_id);
-  if (u != nullptr) {
-    on_update_user_emoji_status(u, user_id, std::move(emoji_status));
-    update_user(u, user_id);
-  }
-  promise.set_value(Unit());
+  on_set_user_emoji_status(get_my_id(), std::move(emoji_status), std::move(promise));
 }
 
 void UserManager::toggle_sponsored_messages(bool sponsored_enabled, Promise<Unit> &&promise) {
@@ -7103,12 +7165,7 @@ void UserManager::get_user_profile_photos(UserId user_id, int32 offset, int32 li
   if (offset < 0) {
     return promise.set_error(400, "Parameter offset must be non-negative");
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_GET_PROFILE_PHOTOS) {
-    limit = MAX_GET_PROFILE_PHOTOS;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_PROFILE_PHOTOS, true));
 
   TRY_STATUS_PROMISE(promise, get_input_user(user_id));
 
@@ -7301,9 +7358,19 @@ UserManager::UserPhotos *UserManager::add_user_photos(UserId user_id) {
   return &user_photos_[user_id];
 }
 
+int32 UserManager::get_user_photos_generation(UserId user_id) {
+  auto user_photos = user_photos_.get(user_id);
+  return user_photos == nullptr ? 0 : user_photos->generation;
+}
+
 void UserManager::on_get_user_photos(UserId user_id, int32 offset, int32 limit, int32 total_count,
-                                     vector<telegram_api::object_ptr<telegram_api::Photo>> photos) {
+                                     vector<telegram_api::object_ptr<telegram_api::Photo>> photos, bool is_outdated) {
   auto photo_count = narrow_cast<int32>(photos.size());
+  if (offset > std::numeric_limits<int32>::max() - photo_count) {
+    LOG(ERROR) << "Receive " << photo_count << " photos with offset " << offset << " for user " << user_id;
+    photos.clear();
+    photo_count = 0;
+  }
   int32 min_total_count = (offset >= 0 && photo_count > 0 ? offset : 0) + photo_count;
   if (total_count < min_total_count) {
     LOG(ERROR) << "Receive wrong photos total_count " << total_count << " for user " << user_id << ": receive "
@@ -7339,6 +7406,12 @@ void UserManager::on_get_user_photos(UserId user_id, int32 offset, int32 limit, 
         register_user_photo(u, user_id, photo);
       }
     }
+    return;
+  }
+
+  if (is_outdated) {
+    // the photos were changed after the request was sent
+    LOG(INFO) << "Ignore outdated photos of " << user_id;
     return;
   }
 
@@ -7410,9 +7483,6 @@ Result<telegram_api::object_ptr<telegram_api::inputDocument>> UserManager::check
   if (file_view.empty()) {
     return Status::Error(400, "Unknown file identifier specified");
   }
-  if (file_view.get_type() != FileType::Audio) {
-    return Status::Error(400, "Invalid file identifier specified");
-  }
   file_id = file_view.get_main_file_id();
   if (!td_->audios_manager_->have_audio(file_id)) {
     return Status::Error(400, "Invalid file identifier specified");
@@ -7422,7 +7492,7 @@ Result<telegram_api::object_ptr<telegram_api::inputDocument>> UserManager::check
   if (main_remote_location == nullptr) {
     return Status::Error(400, "Invalid file identifier specified");
   }
-  if (main_remote_location->is_web()) {
+  if (main_remote_location->is_web() || main_remote_location->file_type_ != FileType::Audio) {
     return Status::Error(400, "Invalid file identifier specified");
   }
 
@@ -7477,19 +7547,38 @@ void UserManager::add_saved_music(FileId file_id, FileId after_file_id, Promise<
 
 void UserManager::on_add_saved_music(FileId file_id, FileId after_file_id, Promise<Unit> &&promise) {
   auto document_id = get_saved_music_document_id(file_id).first;
-  if (document_id != 0 && my_saved_music_ids_.count(document_id) == 0) {
-    my_saved_music_ids_.insert(document_id);
-    save_my_saved_music_ids();
+  bool is_new = false;
+  bool is_old = false;
+  if (document_id != 0 && are_my_saved_music_ids_inited_) {
+    if (my_saved_music_ids_.insert(document_id).second) {
+      is_new = true;
+      save_my_saved_music_ids();
+    } else {
+      is_old = true;
+    }
   }
 
   auto user_id = get_my_id();
   auto user_saved_music = user_saved_music_.get(user_id);
+  if (user_saved_music != nullptr) {
+    user_saved_music->generation++;
+  }
   if (user_saved_music != nullptr && user_saved_music->count != -1 && user_saved_music->offset != -1) {
-    auto is_deleted = td::remove(user_saved_music->saved_music_file_ids, file_id);
-    if (!is_deleted) {
-      user_saved_music->count++;
+    bool is_full = user_saved_music->offset == 0 &&
+                   static_cast<size_t>(user_saved_music->count) == user_saved_music->saved_music_file_ids.size();
+    bool need_drop = false;
+    if (!td::remove(user_saved_music->saved_music_file_ids, file_id)) {
+      if (is_new || is_full) {
+        user_saved_music->count++;
+      } else if (!is_old || user_saved_music->offset > 0) {
+        // can't find the previous position of the saved music
+        need_drop = true;
+      }
     }
-    if (!after_file_id.is_valid()) {
+    if (need_drop) {
+      // drop cache, because count and offset could have been changed
+      drop_user_saved_music(user_id, false, "on_add_saved_music");
+    } else if (!after_file_id.is_valid()) {
       if (user_saved_music->offset > 0) {
         user_saved_music->offset++;
       } else {
@@ -7507,11 +7596,20 @@ void UserManager::on_add_saved_music(FileId file_id, FileId after_file_id, Promi
       }
     }
   }
-  if (!after_file_id.is_valid()) {
-    auto user_full = get_user_full_force(user_id, "on_add_saved_music");
-    if (user_full != nullptr) {
+  auto user_full = get_user_full_force(user_id, "on_add_saved_music");
+  if (user_full != nullptr) {
+    if (!after_file_id.is_valid()) {
       on_update_user_full_first_saved_music_file_id(user_full, file_id);
-      update_user_full(user_full, user_id, "on_add_saved_music");
+      update_user_full(user_full, user_id, "on_add_saved_music 1");
+    } else if (user_full->first_saved_music_file_id == file_id) {
+      // the first saved music was moved
+      if (user_saved_music != nullptr && user_saved_music->count != -1 && user_saved_music->offset == 0 &&
+          !user_saved_music->saved_music_file_ids.empty()) {
+        on_update_user_full_first_saved_music_file_id(user_full, user_saved_music->saved_music_file_ids[0]);
+        update_user_full(user_full, user_id, "on_add_saved_music 2");
+      } else {
+        return reload_user_full(user_id, std::move(promise), "on_add_saved_music");
+      }
     }
   }
   promise.set_value(Unit());
@@ -7525,23 +7623,26 @@ void UserManager::remove_saved_music(FileId file_id, Promise<Unit> &&promise) {
 
 void UserManager::on_remove_saved_music(FileId file_id, Promise<Unit> &&promise) {
   auto document_id = get_saved_music_document_id(file_id).first;
-  if (my_saved_music_ids_.erase(document_id) > 0) {
+  auto is_erased = my_saved_music_ids_.erase(document_id) > 0;
+  if (is_erased) {
     save_my_saved_music_ids();
   }
 
   auto user_id = get_my_id();
   auto user_saved_music = user_saved_music_.get(user_id);
+  if (user_saved_music != nullptr) {
+    user_saved_music->generation++;
+  }
   if (user_saved_music != nullptr && user_saved_music->count != -1 && user_saved_music->offset != -1) {
-    auto is_deleted = td::remove(user_saved_music->saved_music_file_ids, file_id);
-    if (is_deleted || user_saved_music->offset == 0) {
-      if (user_saved_music->count > 0) {
-        user_saved_music->count--;
-        if (user_saved_music->offset > user_saved_music->count) {
-          user_saved_music->offset = user_saved_music->count;
-        }
-      }
+    if (td::remove(user_saved_music->saved_music_file_ids, file_id)) {
+      user_saved_music->count--;
+      CHECK(user_saved_music->count >= 0);
+    } else if (is_erased && user_saved_music->offset == 0 &&
+               static_cast<size_t>(user_saved_music->count) > user_saved_music->saved_music_file_ids.size()) {
+      // the removed saved music was after the known saved music
+      user_saved_music->count--;
     } else {
-      // can't find the removed saved music; drop cache, because offset could have been changed
+      // can't find the removed saved music; drop cache, because count and offset could have been changed
       drop_user_saved_music(user_id, false, "on_remove_saved_music");
     }
   }
@@ -7566,12 +7667,7 @@ void UserManager::get_user_saved_music(UserId user_id, int32 offset, int32 limit
   if (offset < 0) {
     return promise.set_error(400, "Parameter offset must be non-negative");
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_GET_SAVED_MUSIC) {
-    limit = MAX_GET_SAVED_MUSIC;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_SAVED_MUSIC, true));
 
   TRY_STATUS_PROMISE(promise, get_input_user(user_id));
 
@@ -7641,7 +7737,8 @@ void UserManager::send_get_user_saved_music_query(UserId user_id, const UserSave
     send_closure(actor_id, &UserManager::finish_get_user_saved_music, user_id, std::move(result));
   });
   td_->create_handler<GetUserSavedMusicQuery>(std::move(query_promise))
-      ->send(user_id, get_input_user_force(user_id), offset, max(limit, MAX_GET_SAVED_MUSIC / 5));
+      ->send(user_id, get_input_user_force(user_id), offset, max(limit, MAX_GET_SAVED_MUSIC / 5),
+             user_saved_music->generation);
 }
 
 void UserManager::finish_get_user_saved_music(UserId user_id, Result<Unit> &&result) {
@@ -7736,8 +7833,15 @@ UserManager::UserSavedMusic *UserManager::add_user_saved_music(UserId user_id) {
 }
 
 void UserManager::on_get_user_saved_music(UserId user_id, int32 offset, int32 limit, int32 total_count,
-                                          vector<telegram_api::object_ptr<telegram_api::Document>> documents) {
+                                          vector<telegram_api::object_ptr<telegram_api::Document>> documents,
+                                          int32 generation) {
   auto saved_music_count = narrow_cast<int32>(documents.size());
+  if (offset > std::numeric_limits<int32>::max() - saved_music_count) {
+    LOG(ERROR) << "Receive " << saved_music_count << " saved music files with offset " << offset << " for user "
+               << user_id;
+    documents.clear();
+    saved_music_count = 0;
+  }
   int32 min_total_count = (saved_music_count > 0 ? offset : 0) + saved_music_count;
   if (total_count < min_total_count) {
     LOG(ERROR) << "Receive wrong saved music total_count " << total_count << " for user " << user_id << ": receive "
@@ -7753,6 +7857,11 @@ void UserManager::on_get_user_saved_music(UserId user_id, int32 offset, int32 li
   LOG(INFO) << "Receive " << saved_music_count << " saved music files of " << user_id << " out of " << total_count
             << " with offset " << offset << " and limit " << limit;
   UserSavedMusic *user_saved_music = add_user_saved_music(user_id);
+  if (user_saved_music->generation != generation) {
+    // the saved music was changed after the request was sent
+    LOG(INFO) << "Ignore outdated saved music of " << user_id;
+    return;
+  }
   user_saved_music->count = total_count;
   CHECK(pending_get_user_saved_music_requests_.count(user_id));
 
@@ -7877,6 +7986,10 @@ void UserManager::on_get_my_saved_music_list(
   auto saved_music_ids = r_saved_music_ids.move_as_ok();
   switch (saved_music_ids->get_id()) {
     case telegram_api::account_savedMusicIdsNotModified::ID:
+      if (!are_my_saved_music_ids_inited_) {
+        // the list of saved music is empty
+        save_my_saved_music_ids();
+      }
       break;
     case telegram_api::account_savedMusicIds::ID:
       my_saved_music_ids_.clear();
@@ -7906,7 +8019,7 @@ void UserManager::save_my_saved_music_ids() {
     my_saved_music_ids.push_back(saved_music_id);
   }
   G()->td_db()->get_binlog_pmc()->set(get_my_saved_music_ids_database_key(),
-                                      log_event_store(my_saved_music_ids).as_slice().str());
+                                      log_event_store(my_saved_music_ids, false).as_slice().str());
 }
 
 void UserManager::register_message_users(MessageFullId message_full_id, vector<UserId> user_ids) {
@@ -8052,7 +8165,10 @@ void UserManager::share_phone_number(UserId user_id, Promise<Unit> &&promise) {
 
   if (!are_contacts_loaded_) {
     load_contacts(PromiseCreator::lambda(
-        [actor_id = actor_id(this), user_id, promise = std::move(promise)](Result<Unit> &&) mutable {
+        [actor_id = actor_id(this), user_id, promise = std::move(promise)](Result<Unit> &&result) mutable {
+          if (result.is_error()) {
+            return promise.set_error(result.move_as_error());
+          }
           send_closure(actor_id, &UserManager::share_phone_number, user_id, std::move(promise));
         }));
     return;
@@ -8142,19 +8258,20 @@ void UserManager::save_contacts_to_database() {
   auto user_ids = UserId::get_user_ids(contacts_hints_.search_empty(100000).second);
 
   G()->td_db()->get_binlog_pmc()->set("saved_contact_count", to_string(saved_contact_count_));
-  G()->td_db()->get_binlog()->force_sync(
-      PromiseCreator::lambda([user_ids = std::move(user_ids)](Result<> result) {
-        if (result.is_ok()) {
-          LOG(INFO) << "Saved contacts to database";
-          G()->td_db()->get_sqlite_pmc()->set(
-              "user_contacts", log_event_store(user_ids).as_slice().str(), PromiseCreator::lambda([](Result<> result) {
-                if (result.is_ok()) {
-                  send_closure(G()->user_manager(), &UserManager::save_next_contacts_sync_date);
-                }
-              }));
-        }
-      }),
-      "save_contacts_to_database");
+  G()->td_db()->get_binlog()->force_sync(PromiseCreator::lambda([user_ids = std::move(user_ids)](Result<> result) {
+                                           if (result.is_ok()) {
+                                             LOG(INFO) << "Saved contacts to database";
+                                             G()->td_db()->get_sqlite_pmc()->set(
+                                                 "user_contacts", log_event_store(user_ids, true).as_slice().str(),
+                                                 PromiseCreator::lambda([](Result<> result) {
+                                                   if (result.is_ok()) {
+                                                     send_closure(G()->user_manager(),
+                                                                  &UserManager::save_next_contacts_sync_date);
+                                                   }
+                                                 }));
+                                           }
+                                         }),
+                                         "save_contacts_to_database");
 }
 
 void UserManager::on_get_contacts(telegram_api::object_ptr<telegram_api::contacts_Contacts> &&new_contacts) {
@@ -8286,11 +8403,15 @@ void UserManager::add_contact(UserId user_id, Contact contact, bool share_phone_
   TRY_RESULT_PROMISE(promise, input_user, get_input_user(user_id));
 
   if (!are_contacts_loaded_) {
-    load_contacts(PromiseCreator::lambda([actor_id = actor_id(this), user_id, contact = std::move(contact),
-                                          share_phone_number, promise = std::move(promise)](Result<Unit> &&) mutable {
-      send_closure(actor_id, &UserManager::add_contact, user_id, std::move(contact), share_phone_number,
-                   std::move(promise));
-    }));
+    load_contacts(
+        PromiseCreator::lambda([actor_id = actor_id(this), user_id, contact = std::move(contact), share_phone_number,
+                                promise = std::move(promise)](Result<Unit> &&result) mutable {
+          if (result.is_error()) {
+            return promise.set_error(result.move_as_error());
+          }
+          send_closure(actor_id, &UserManager::add_contact, user_id, std::move(contact), share_phone_number,
+                       std::move(promise));
+        }));
     return;
   }
 
@@ -8374,6 +8495,12 @@ void UserManager::on_imported_contacts(
   if (result.is_error()) {
     auto promise = std::move(task->promise_);
     import_contact_tasks_.erase(it);
+    if (random_id == 1) {
+      // import from change_imported_contacts
+      return on_change_imported_contacts_failed(result.move_as_error(), std::move(promise));
+    }
+    // the reserved place for the result will never be used
+    imported_contacts_.erase(random_id);
     return promise.set_error(result.move_as_error());
   }
 
@@ -8456,7 +8583,7 @@ void UserManager::on_import_contacts_finished(int64 random_id, vector<UserId> im
     if (G()->use_chat_info_database()) {
       G()->td_db()->get_binlog()->force_sync(
           PromiseCreator::lambda(
-              [log_event = log_event_store(all_imported_contacts_).as_slice().str()](Result<> result) mutable {
+              [log_event = log_event_store(all_imported_contacts_, true).as_slice().str()](Result<> result) mutable {
                 if (result.is_ok()) {
                   LOG(INFO) << "Save imported contacts to database";
                   G()->td_db()->get_sqlite_pmc()->set("user_imported_contacts", std::move(log_event), Auto());
@@ -8660,14 +8787,7 @@ std::pair<vector<UserId>, vector<int32>> UserManager::change_imported_contacts(v
             << " contacts with random_id = " << random_id;
   if (random_id != 0) {
     // request has already been sent before
-    if (need_clear_imported_contacts_) {
-      need_clear_imported_contacts_ = false;
-      all_imported_contacts_.clear();
-      if (G()->use_chat_info_database()) {
-        G()->td_db()->get_sqlite_pmc()->erase("user_imported_contacts", Auto());
-      }
-      reload_contacts(true);
-    }
+    finish_pending_imported_contacts_clear();
 
     CHECK(are_imported_contacts_changing_);
     are_imported_contacts_changing_ = false;
@@ -8750,10 +8870,36 @@ std::pair<vector<UserId>, vector<int32>> UserManager::change_imported_contacts(v
           send_closure_later(G()->user_manager(), &UserManager::on_clear_imported_contacts, std::move(new_contacts),
                              std::move(new_contacts_unique_id), std::move(to_add), std::move(promise));
         } else {
-          promise.set_error(result.move_as_error());
+          send_closure_later(G()->user_manager(), &UserManager::on_change_imported_contacts_failed,
+                             result.move_as_error(), std::move(promise));
         }
       }));
   return {};
+}
+
+void UserManager::on_change_imported_contacts_failed(Status error, Promise<Unit> &&promise) {
+  LOG(INFO) << "Failed to change imported contacts: " << error;
+  CHECK(are_imported_contacts_changing_);
+  are_imported_contacts_changing_ = false;
+  next_all_imported_contacts_.clear();
+  imported_contacts_unique_id_.clear();
+  imported_contacts_pos_.clear();
+  imported_contact_user_ids_.clear();
+  unimported_contact_invites_.clear();
+  finish_pending_imported_contacts_clear();
+  promise.set_error(std::move(error));
+}
+
+void UserManager::finish_pending_imported_contacts_clear() {
+  if (!need_clear_imported_contacts_) {
+    return;
+  }
+  need_clear_imported_contacts_ = false;
+  all_imported_contacts_.clear();
+  if (G()->use_chat_info_database()) {
+    G()->td_db()->get_sqlite_pmc()->erase("user_imported_contacts", Auto());
+  }
+  reload_contacts(true);
 }
 
 void UserManager::clear_imported_contacts(Promise<Unit> &&promise) {
@@ -8863,8 +9009,9 @@ std::pair<int32, vector<UserId>> UserManager::search_contacts(const string &quer
                                                               Promise<Unit> &&promise) {
   LOG(INFO) << "Search contacts with query = \"" << query << "\" and limit = " << limit;
 
-  if (limit < 0) {
-    promise.set_error(400, "Limit must be non-negative");
+  auto limit_status = check_limit(limit, true);
+  if (limit_status.is_error()) {
+    promise.set_error(std::move(limit_status));
     return {};
   }
 
@@ -9428,6 +9575,7 @@ void UserManager::on_get_user_full(telegram_api::object_ptr<telegram_api::userFu
   do_update_user_photo(u, user_id,
                        as_profile_photo(td_->file_manager_.get(), user_id, u->access_hash, *photo_ptr, is_personal),
                        false, "on_get_user_full");
+  bool is_main_photo_changed = photo.id.get() != user_full->photo.id.get();
   if (photo != user_full->photo) {
     user_full->photo = std::move(photo);
     user_full->is_changed = true;
@@ -9448,6 +9596,21 @@ void UserManager::on_get_user_full(telegram_api::object_ptr<telegram_api::userFu
   }
   if (is_photo_empty) {
     drop_user_photos(user_id, true, "on_get_user_full");
+  } else {
+    // the main photo can be changed without change of the visible profile photo
+    auto user_photos = user_photos_.get(user_id);
+    if (user_photos != nullptr) {
+      bool need_drop = false;
+      if (user_photos->offset == 0) {
+        need_drop = user_photos->photos.empty() ? !user_full->photo.is_empty()
+                                                : user_photos->photos[0].id.get() != user_full->photo.id.get();
+      } else if (user_photos->offset > 0) {
+        need_drop = is_main_photo_changed;
+      }
+      if (need_drop) {
+        drop_user_photos(user_id, false, "on_get_user_full 2");
+      }
+    }
   }
 
   // User must be updated before UserFull
@@ -9466,18 +9629,17 @@ void UserManager::on_get_user_full(telegram_api::object_ptr<telegram_api::userFu
       first_saved_music_file_id = document.file_id;
     }
   }
+  bool is_first_saved_music_changed = user_full->first_saved_music_file_id != first_saved_music_file_id;
   on_update_user_full_first_saved_music_file_id(user_full, first_saved_music_file_id);
   if (!first_saved_music_file_id.is_valid()) {
     drop_user_saved_music(user_id, true, "on_get_user_full");
   } else {
     auto user_saved_music = user_saved_music_.get(user_id);
-    if (user_saved_music != nullptr && user_saved_music->offset == 0 &&
-        (user_saved_music->saved_music_file_ids.empty() ||
-         user_saved_music->saved_music_file_ids[0] != first_saved_music_file_id)) {
-      LOG(INFO) << "Drop cache of saved music of " << user_id;
-      user_saved_music->saved_music_file_ids.clear();
-      user_saved_music->count = -1;
-      user_saved_music->offset = -1;
+    if (user_saved_music != nullptr &&
+        ((user_saved_music->offset == 0 && (user_saved_music->saved_music_file_ids.empty() ||
+                                            user_saved_music->saved_music_file_ids[0] != first_saved_music_file_id)) ||
+         (user_saved_music->offset > 0 && is_first_saved_music_changed))) {
+      drop_user_saved_music(user_id, false, "on_get_user_full 2");
     }
   }
 
@@ -9525,7 +9687,7 @@ string UserManager::get_user_full_database_key(UserId user_id) {
 }
 
 string UserManager::get_user_full_database_value(const UserFull *user_full) {
-  return log_event_store(*user_full).as_slice().str();
+  return log_event_store(*user_full, true).as_slice().str();
 }
 
 void UserManager::on_load_user_full_from_database(UserId user_id, string value) {
@@ -9700,6 +9862,7 @@ void UserManager::drop_user_full_photos(UserFull *user_full, UserId user_id, int
 void UserManager::drop_user_photos(UserId user_id, bool is_empty, const char *source) {
   auto user_photos = user_photos_.get(user_id);
   if (user_photos != nullptr) {
+    user_photos->generation++;
     int32 new_count = is_empty ? 0 : -1;
     if (user_photos->count == new_count) {
       CHECK(user_photos->photos.empty());
@@ -9716,6 +9879,7 @@ void UserManager::drop_user_photos(UserId user_id, bool is_empty, const char *so
 void UserManager::drop_user_saved_music(UserId user_id, bool is_empty, const char *source) {
   auto user_saved_music = user_saved_music_.get(user_id);
   if (user_saved_music != nullptr) {
+    user_saved_music->generation++;
     int32 new_count = is_empty ? 0 : -1;
     if (user_saved_music->count == new_count) {
       CHECK(user_saved_music->saved_music_file_ids.empty());
@@ -9886,7 +10050,7 @@ string UserManager::get_secret_chat_database_key(SecretChatId secret_chat_id) {
 }
 
 string UserManager::get_secret_chat_database_value(const SecretChat *c) {
-  return log_event_store(*c).as_slice().str();
+  return log_event_store(*c, true).as_slice().str();
 }
 
 void UserManager::save_secret_chat_to_database(SecretChat *c, SecretChatId secret_chat_id) {

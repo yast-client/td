@@ -122,7 +122,6 @@ class TdDb {
   }
 
   std::shared_ptr<FileDbInterface> get_file_db_shared();
-  std::shared_ptr<SqliteConnectionSafe> &get_sqlite_connection_safe();
 #define get_binlog() get_binlog_impl(__FILE__, __LINE__)
   BinlogInterface *get_binlog_impl(const char *file, int line);
 
@@ -131,7 +130,6 @@ class TdDb {
 
 #define get_binlog_pmc() get_binlog_pmc_impl(__FILE__, __LINE__)
   KeyValueSyncInterface *get_binlog_pmc_impl(const char *file, int line);
-  KeyValueSyncInterface *get_config_pmc();
 
   SqliteKeyValue *get_sqlite_sync_pmc();
   SqliteKeyValueAsyncInterface *get_sqlite_pmc();

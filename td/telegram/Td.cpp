@@ -85,6 +85,7 @@
 #include "td/telegram/SavedMessagesManager.h"
 #include "td/telegram/SecretChatsManager.h"
 #include "td/telegram/SecureManager.h"
+#include "td/telegram/SimBindingManager.h"
 #include "td/telegram/SponsoredMessageManager.h"
 #include "td/telegram/StarGiftManager.h"
 #include "td/telegram/StarManager.h"
@@ -122,6 +123,7 @@
 #include "td/utils/misc.h"
 #include "td/utils/port/uname.h"
 #include "td/utils/Timer.h"
+#include "td/utils/utf8.h"
 
 namespace td {
 
@@ -236,6 +238,7 @@ bool Td::is_preauthentication_request(int32 id) {
     case td_api::resetNetworkStatistics::ID:
     case td_api::setApplicationVerificationToken::ID:
     case td_api::getCountries::ID:
+    case td_api::getCountry::ID:
     case td_api::getCountryCode::ID:
     case td_api::getPhoneNumberInfo::ID:
     case td_api::getDeepLinkInfo::ID:
@@ -570,6 +573,7 @@ void Td::dec_actor_refcnt() {
       reset_manager(reaction_manager_, "ReactionManager");
       reset_manager(referral_program_manager_, "ReferralProgramManager");
       reset_manager(saved_messages_manager_, "SavedMessagesManager");
+      reset_manager(sim_binding_manager_, "SimBindingManager");
       reset_manager(sponsored_message_manager_, "SponsoredMessageManager");
       reset_manager(star_gift_manager_, "StarGiftManager");
       reset_manager(star_manager_, "StarManager");
@@ -669,7 +673,6 @@ void Td::clear() {
     }
   }
 
-  G()->net_query_creator().stop_check();
   result_handlers_.clear();
   LOG(DEBUG) << "Handlers were cleared" << timer;
   G()->net_query_dispatcher().stop();
@@ -756,6 +759,7 @@ void Td::clear() {
   reset_actor(ActorOwn<Actor>(std::move(reaction_manager_actor_)));
   reset_actor(ActorOwn<Actor>(std::move(referral_program_manager_actor_)));
   reset_actor(ActorOwn<Actor>(std::move(saved_messages_manager_actor_)));
+  reset_actor(ActorOwn<Actor>(std::move(sim_binding_manager_actor_)));
   reset_actor(ActorOwn<Actor>(std::move(sponsored_message_manager_actor_)));
   reset_actor(ActorOwn<Actor>(std::move(star_gift_manager_actor_)));
   reset_actor(ActorOwn<Actor>(std::move(star_manager_actor_)));
@@ -1308,6 +1312,9 @@ void Td::init_managers() {
   saved_messages_manager_ = make_unique<SavedMessagesManager>(this, create_reference());
   saved_messages_manager_actor_ = register_actor("SavedMessagesManager", saved_messages_manager_.get());
   G()->set_saved_messages_manager(saved_messages_manager_actor_.get());
+  sim_binding_manager_ = make_unique<SimBindingManager>(this, create_reference());
+  sim_binding_manager_actor_ = register_actor("SimBindingManager", sim_binding_manager_.get());
+  G()->set_sim_binding_manager(sim_binding_manager_actor_.get());
   sponsored_message_manager_ = make_unique<SponsoredMessageManager>(this, create_reference());
   sponsored_message_manager_actor_ = register_actor("SponsoredMessageManager", sponsored_message_manager_.get());
   G()->set_sponsored_message_manager(sponsored_message_manager_actor_.get());
@@ -1423,15 +1430,6 @@ void Td::send_update(tl_object_ptr<td_api::Update> &&object) {
     case td_api::updateDefaultReactionType::ID / 2:
       LOG(ERROR) << "Sending update: " << oneline(to_string(object));
       break;
-    case td_api::updateWebProxyCarrierOpened::ID:
-      // the carrier URL contains the proxy capability, and the data is relay traffic
-      VLOG(td_requests) << "Sending update: updateWebProxyCarrierOpened "
-                        << static_cast<const td_api::updateWebProxyCarrierOpened *>(object.get())->carrier_->id_;
-      break;
-    case td_api::updateWebProxyCarrierData::ID:
-      VLOG(td_requests) << "Sending update: updateWebProxyCarrierData "
-                        << static_cast<const td_api::updateWebProxyCarrierData *>(object.get())->carrier_id_;
-      break;
     default:
       VLOG(td_requests) << "Sending update: " << to_string(object);
   }
@@ -1483,6 +1481,9 @@ Result<std::pair<Td::Parameters, TdDb::Parameters>> Td::get_parameters(
       !clean_input_string(parameters->application_version_)) {
     VLOG(td_init) << "Wrong string encoding";
     return Status::Error(400, "Strings must be encoded in UTF-8");
+  }
+  if (!check_utf8(parameters->database_directory_) || !check_utf8(parameters->files_directory_)) {
+    return Status::Error(400, "Database and files directories must be encoded in UTF-8");
   }
 
   if (parameters->api_id_ <= 0) {

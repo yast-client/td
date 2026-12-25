@@ -226,6 +226,8 @@ class Requests {
 
   void on_request(uint64 id, td_api::checkPhoneNumberCode &request);
 
+  void on_request(uint64 id, td_api::reportSimBindingDiagnostics &request);
+
   void on_request(uint64 id, const td_api::getUserLink &request);
 
   void on_request(uint64 id, td_api::searchUserByToken &request);
@@ -564,7 +566,7 @@ class Requests {
 
   void on_request(uint64 id, const td_api::getInternalLink &request);
 
-  void on_request(uint64 id, const td_api::getInternalLinkType &request);
+  void on_request(uint64 id, td_api::getInternalLinkType &request);
 
   void on_request(uint64 id, td_api::getExternalLinkInfo &request);
 
@@ -593,6 +595,20 @@ class Requests {
   void on_request(uint64 id, const td_api::getNewsfeedInterestCategories &request);
 
   void on_request(uint64 id, td_api::setNewsfeedInterestCategories &request);
+
+  void on_request(uint64 id, const td_api::setNewsfeedSources &request);
+
+  void on_request(uint64 id, const td_api::setNewsfeedRecommendedTabSelected &request);
+
+  void on_request(uint64 id, const td_api::setNewsfeedExpandedView &request);
+
+  void on_request(uint64 id, td_api::setRecommendedNewsfeedTranslationSettings &request);
+
+  void on_request(uint64 id, td_api::getNewsfeedHiddenChats &request);
+
+  void on_request(uint64 id, const td_api::setNewsfeedChatIsHidden &request);
+
+  void on_request(uint64 id, td_api::translateNewsfeedMessages &request);
 
   void on_request(uint64 id, const td_api::setNewsfeedMessageInterest &request);
 

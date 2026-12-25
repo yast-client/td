@@ -116,6 +116,10 @@ class CreateForumTopicQuery final : public Td::ResultHandler {
         forum_topic_id = ForumTopicId(reply_header->reply_to_top_id_);
       }
     }
+    if (!forum_topic_id.is_valid()) {
+      LOG(ERROR) << "Receive invalid result for CreateForumTopicQuery: " << to_string(ptr);
+      return promise_.set_error(400, "Invalid result received");
+    }
     auto forum_topic_info = td::make_unique<ForumTopicInfo>(
         dialog_id_, forum_topic_id, action->title_, ForumTopicIcon(action->icon_color_, action->icon_emoji_id_),
         service_message->date_, creator_dialog_id_, true, false, false, action->title_missing_);
@@ -983,9 +987,7 @@ void ForumTopicManager::get_forum_topics(DialogId dialog_id, string query, Custo
   if (offset_forum_topic_id != ForumTopicId()) {
     TRY_STATUS_PROMISE(promise, can_be_forum_topic_id(offset_forum_topic_id));
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Invalid limit specified");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   if ((icon_custom_emoji_id.is_valid() || exclude_open || exclude_closed) &&
       dialog_id.get_type() != DialogType::Channel) {
     return promise.set_error(400, "Topic filters can't be used in chats with bots");
@@ -1058,7 +1060,7 @@ void ForumTopicManager::toggle_forum_topic_is_hidden(DialogId dialog_id, bool is
   auto channel_id = dialog_id.get_channel_id();
 
   if (!td_->chat_manager_->get_channel_permissions(channel_id).can_edit_topics()) {
-    return promise.set_error(400, "Not enough rights to close or open the topic");
+    return promise.set_error(400, "Not enough rights to hide or unhide the General topic");
   }
 
   td_->create_handler<EditForumTopicQuery>(std::move(promise))->send(channel_id, is_hidden);
@@ -1162,26 +1164,6 @@ bool ForumTopicManager::on_get_forum_topic_error(DialogId dialog_id, ForumTopicI
   return td_->dialog_manager_->on_get_dialog_error(dialog_id, status, source);
 }
 
-void ForumTopicManager::on_get_forum_topic_info(DialogId dialog_id, const ForumTopicInfo &topic_info,
-                                                const char *source) {
-  if (!can_be_forum(dialog_id)) {
-    LOG(ERROR) << "Receive forum topics in " << dialog_id << " from " << source;
-    return;
-  }
-
-  auto *dialog_topics = add_dialog_topics(dialog_id);
-  CHECK(dialog_topics != nullptr);
-  auto forum_topic_info = td::make_unique<ForumTopicInfo>(topic_info);
-  ForumTopicId forum_topic_id = forum_topic_info->get_forum_topic_id();
-  CHECK(can_be_forum_topic_id(forum_topic_id).is_ok());
-  auto topic = add_topic(dialog_topics, forum_topic_id);
-  if (topic == nullptr) {
-    return;
-  }
-  set_topic_info(dialog_id, topic, std::move(forum_topic_info));
-  save_topic_to_database(dialog_id, topic);
-}
-
 void ForumTopicManager::on_get_forum_topic_infos(DialogId dialog_id,
                                                  vector<tl_object_ptr<telegram_api::ForumTopic>> &&forum_topics,
                                                  const char *source) {
@@ -1192,16 +1174,11 @@ void ForumTopicManager::on_get_forum_topic_infos(DialogId dialog_id,
     for (auto &forum_topic : forum_topics) {
       auto forum_topic_info = td::make_unique<ForumTopicInfo>(td_, forum_topic, DialogId());
       ForumTopicId forum_topic_id = forum_topic_info->get_forum_topic_id();
-      if (can_be_forum_topic_id(forum_topic_id).is_error()) {
-        continue;
-      }
       dialog_id = forum_topic_info->get_dialog_id();
-      if (!can_be_forum(dialog_id)) {
-        LOG(ERROR) << "Receive forum topics in " << dialog_id << " from " << source;
+      auto *dialog_topics = add_dialog_topics(dialog_id, source);
+      if (dialog_topics == nullptr) {
         continue;
       }
-      auto *dialog_topics = add_dialog_topics(dialog_id);
-      CHECK(dialog_topics != nullptr);
       auto topic = add_topic(dialog_topics, forum_topic_id);
       if (topic != nullptr) {
         set_topic_info(dialog_id, topic, std::move(forum_topic_info));
@@ -1210,19 +1187,14 @@ void ForumTopicManager::on_get_forum_topic_infos(DialogId dialog_id,
     }
     return;
   }
-  if (!can_be_forum(dialog_id)) {
-    LOG(ERROR) << "Receive forum topics in " << dialog_id << " from " << source;
+
+  auto *dialog_topics = add_dialog_topics(dialog_id, source);
+  if (dialog_topics == nullptr) {
     return;
   }
-
-  auto *dialog_topics = add_dialog_topics(dialog_id);
-  CHECK(dialog_topics != nullptr);
   for (auto &forum_topic : forum_topics) {
     auto forum_topic_info = td::make_unique<ForumTopicInfo>(td_, forum_topic, dialog_id);
     ForumTopicId forum_topic_id = forum_topic_info->get_forum_topic_id();
-    if (can_be_forum_topic_id(forum_topic_id).is_error()) {
-      continue;
-    }
     auto topic = add_topic(dialog_topics, forum_topic_id);
     if (topic != nullptr) {
       set_topic_info(dialog_id, topic, std::move(forum_topic_info));
@@ -1368,7 +1340,11 @@ bool ForumTopicManager::can_send_message_to_forum_topic(DialogId dialog_id, Foru
   return true;
 }
 
-ForumTopicManager::DialogTopics *ForumTopicManager::add_dialog_topics(DialogId dialog_id) {
+ForumTopicManager::DialogTopics *ForumTopicManager::add_dialog_topics(DialogId dialog_id, const char *source) {
+  if (!can_be_forum(dialog_id)) {
+    LOG(ERROR) << "Can't add forum topics to " << dialog_id << " from " << source;
+    return nullptr;
+  }
   auto *dialog_topics = dialog_topics_.get_pointer(dialog_id);
   if (dialog_topics == nullptr) {
     auto new_dialog_topics = make_unique<DialogTopics>();
@@ -1385,12 +1361,15 @@ ForumTopicManager::DialogTopics *ForumTopicManager::get_dialog_topics(DialogId d
 ForumTopicManager::Topic *ForumTopicManager::add_topic(DialogTopics *dialog_topics, ForumTopicId forum_topic_id) {
   auto topic = dialog_topics->topics_.get_pointer(forum_topic_id);
   if (topic == nullptr) {
+    if (can_be_forum_topic_id(forum_topic_id).is_error()) {
+      LOG(ERROR) << "Can't add " << forum_topic_id;
+      return nullptr;
+    }
     if (dialog_topics->deleted_topic_ids_.count(forum_topic_id) > 0) {
       return nullptr;
     }
     auto new_topic = make_unique<Topic>();
     topic = new_topic.get();
-    CHECK(forum_topic_id.is_valid());
     dialog_topics->topics_.set(forum_topic_id, std::move(new_topic));
   }
   return topic;
@@ -1401,7 +1380,11 @@ ForumTopicManager::Topic *ForumTopicManager::get_topic(DialogTopics *dialog_topi
 }
 
 ForumTopicManager::Topic *ForumTopicManager::add_topic(DialogId dialog_id, ForumTopicId forum_topic_id) {
-  return add_topic(add_dialog_topics(dialog_id), forum_topic_id);
+  auto *dialog_topics = add_dialog_topics(dialog_id, "ForumTopicManager::add_topic");
+  if (dialog_topics == nullptr) {
+    return nullptr;
+  }
+  return add_topic(dialog_topics, forum_topic_id);
 }
 
 ForumTopicManager::Topic *ForumTopicManager::get_topic(DialogId dialog_id, ForumTopicId forum_topic_id) {
@@ -1490,7 +1473,7 @@ void ForumTopicManager::save_topic_to_database(DialogId dialog_id, const Topic *
 
   auto forum_topic_id = topic->info_->get_forum_topic_id();
   LOG(INFO) << "Save topic of " << forum_topic_id << " in " << dialog_id << " to database";
-  message_thread_db->add_message_thread(dialog_id, forum_topic_id, 0, log_event_store(*topic), Auto());
+  message_thread_db->add_message_thread(dialog_id, forum_topic_id, 0, log_event_store(*topic, true), Auto());
 }
 
 void ForumTopicManager::delete_topic_from_database(DialogId dialog_id, ForumTopicId forum_topic_id,
@@ -1505,15 +1488,12 @@ void ForumTopicManager::delete_topic_from_database(DialogId dialog_id, ForumTopi
 }
 
 void ForumTopicManager::on_topic_message_count_changed(DialogId dialog_id, ForumTopicId forum_topic_id, int diff) {
-  if (!can_be_forum(dialog_id) || can_be_forum_topic_id(forum_topic_id).is_error()) {
-    LOG(ERROR) << "Change by " << diff << " number of loaded messages in thread of " << forum_topic_id << " in "
-               << dialog_id;
-    return;
-  }
-
   LOG(INFO) << "Change by " << diff << " number of loaded messages in thread of " << forum_topic_id << " in "
             << dialog_id;
-  auto *dialog_topics = add_dialog_topics(dialog_id);
+  auto *dialog_topics = add_dialog_topics(dialog_id, "on_topic_message_count_changed");
+  if (dialog_topics == nullptr) {
+    return;
+  }
   auto topic = add_topic(dialog_topics, forum_topic_id);
   if (topic == nullptr) {
     return;

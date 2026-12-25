@@ -80,6 +80,10 @@ class MessageQueryManager final : public Actor {
 
   void reload_full_rich_message(MessageFullId message_full_id, Promise<Unit> &&promise);
 
+  const RichMessage *get_cached_full_rich_message(MessageFullId message_full_id, int32 edit_date) const;
+
+  void delete_cached_full_rich_message(MessageFullId message_full_id);
+
   FileSourceId get_rich_message_file_source_id(MessageFullId message_full_id);
 
   void upload_message_covers(BusinessConnectionId business_connection_id, DialogId dialog_id,
@@ -280,6 +284,9 @@ class MessageQueryManager final : public Actor {
                                       td_api::object_ptr<td_api::formattedText> &&input_caption, bool invert_media,
                                       Promise<Unit> &&promise);
 
+  void delete_ephemeral_message(DialogId dialog_id, UserId receiver_user_id, EphemeralMessageId ephemeral_message_id,
+                                Promise<Unit> &&promise);
+
   void edit_callback_query_message(int64 callback_query_id, bool anchor, bool noforwards,
                                    td_api::object_ptr<td_api::ReplyMarkup> &&reply_markup,
                                    td_api::object_ptr<td_api::InputMessageContent> &&input_message_content,
@@ -304,7 +311,7 @@ class MessageQueryManager final : public Actor {
   void delete_all_call_messages(bool revoke, Promise<Unit> &&promise);
 
   void delete_dialog_history_on_server(DialogId dialog_id, MessageId max_message_id, bool remove_from_dialog_list,
-                                       bool revoke, bool allow_error, uint64 log_event_id, Promise<Unit> &&promise);
+                                       bool revoke, uint64 log_event_id, Promise<Unit> &&promise);
 
   static Status fix_delete_message_min_max_dates(int32 &min_date, int32 &max_date);
 
@@ -387,8 +394,13 @@ class MessageQueryManager final : public Actor {
   class ReadAllDialogMentionsOnServerLogEvent;
   class ReadAllDialogReactionsOnServerLogEvent;
   class ReadAllPollVotesOnServerLogEvent;
+  class ReadAllTopicMentionsOnServerLogEvent;
+  class ReadAllTopicReactionsOnServerLogEvent;
   class ReadMessageContentsOnServerLogEvent;
   class UnpinAllDialogMessagesOnServerLogEvent;
+  class UnpinAllTopicMessagesOnServerLogEvent;
+
+  class GetRichMessageQuery;
 
   class UploadCoverCallback;
   class UploadMediaCallback;
@@ -399,6 +411,10 @@ class MessageQueryManager final : public Actor {
   static constexpr int32 MAX_SEARCH_MESSAGES = 100;  // server-side limit
 
   static constexpr int32 MAX_DATABASE_MESSAGE_DELETION_BATCH_SIZE = 100;
+
+  static constexpr int32 MAX_TIME_IN_VIEW_MS = 1000000000;
+
+  struct FullRichMessage;
 
   // deletion of messages sent by sender_dialog_id_ or of all messages if sender_dialog_id_ is invalid
   struct DatabaseMessageDeletionKey {
@@ -478,7 +494,7 @@ class MessageQueryManager final : public Actor {
   void on_get_affected_history(DialogId dialog_id, AffectedHistoryQuery query, bool get_affected_messages,
                                AffectedHistory affected_history, Promise<Unit> &&promise);
 
-  void on_get_full_rich_message(MessageFullId message_full_id, Result<RichMessage> &&r_rich_message);
+  void on_get_full_rich_message(MessageFullId message_full_id, Result<FullRichMessage> &&r_rich_message);
 
   void on_upload_cover(FileUploadId file_upload_id, telegram_api::object_ptr<telegram_api::InputFile> input_file);
 
@@ -593,6 +609,11 @@ class MessageQueryManager final : public Actor {
 
   static uint64 save_read_all_dialog_mentions_on_server_log_event(DialogId dialog_id);
 
+  static uint64 save_read_all_topic_mentions_on_server_log_event(DialogId dialog_id, ForumTopicId forum_topic_id);
+
+  static uint64 save_read_all_topic_reactions_on_server_log_event(DialogId dialog_id, ForumTopicId forum_topic_id,
+                                                                  SavedMessagesTopicId saved_messages_topic_id);
+
   static uint64 save_read_all_dialog_reactions_on_server_log_event(DialogId dialog_id);
 
   static uint64 save_read_all_dialog_poll_votes_on_server_log_event(DialogId dialog_id, ForumTopicId forum_topic_id);
@@ -601,6 +622,9 @@ class MessageQueryManager final : public Actor {
                                                                const vector<MessageId> &message_ids);
 
   static uint64 save_unpin_all_dialog_messages_on_server_log_event(DialogId dialog_id);
+
+  static uint64 save_unpin_all_topic_messages_on_server_log_event(DialogId dialog_id, ForumTopicId forum_topic_id,
+                                                                  SavedMessagesTopicId saved_messages_topic_id);
 
   FlatHashMap<FileUploadId, BeingUploadedCover, FileUploadIdHash> being_uploaded_covers_;
 
@@ -671,6 +695,7 @@ class MessageQueryManager final : public Actor {
 
   FlatHashMap<MessageFullId, vector<Promise<td_api::object_ptr<td_api::richMessage>>>, MessageFullIdHash>
       get_full_rich_message_queries_;
+  FlatHashMap<MessageFullId, unique_ptr<FullRichMessage>, MessageFullIdHash> full_rich_messages_;
   FlatHashMap<MessageFullId, vector<FileId>, MessageFullIdHash> rich_message_file_ids_;
 
   WaitFreeHashMap<MessageFullId, FileSourceId, MessageFullIdHash> rich_message_full_id_to_file_source_id_;

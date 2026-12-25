@@ -894,7 +894,7 @@ string NotificationSettingsManager::get_notification_settings_scope_database_key
 void NotificationSettingsManager::save_scope_notification_settings(NotificationSettingsScope scope,
                                                                    const ScopeNotificationSettings &new_settings) {
   string key = get_notification_settings_scope_database_key(scope);
-  G()->td_db()->get_binlog_pmc()->set(key, log_event_store(new_settings).as_slice().str());
+  G()->td_db()->get_binlog_pmc()->set(key, log_event_store(new_settings, false).as_slice().str());
 }
 
 void NotificationSettingsManager::on_update_scope_notify_settings(
@@ -996,7 +996,7 @@ string NotificationSettingsManager::get_reaction_notification_settings_database_
 
 void NotificationSettingsManager::save_reaction_notification_settings() const {
   string key = get_reaction_notification_settings_database_key();
-  G()->td_db()->get_binlog_pmc()->set(key, log_event_store(reaction_notification_settings_).as_slice().str());
+  G()->td_db()->get_binlog_pmc()->set(key, log_event_store(reaction_notification_settings_, false).as_slice().str());
 }
 
 void NotificationSettingsManager::schedule_scope_unmute(NotificationSettingsScope scope, int32 mute_until,
@@ -1060,9 +1060,9 @@ FileId NotificationSettingsManager::get_saved_ringtone(int64 ringtone_id, Promis
   for (auto &file_id : saved_ringtone_file_ids_) {
     auto file_view = td_->file_manager_->get_file_view(file_id);
     CHECK(!file_view.empty());
-    CHECK(file_view.get_type() == FileType::Ringtone);
     const auto *full_remote_location = file_view.get_full_remote_location();
     CHECK(full_remote_location != nullptr);
+    CHECK(full_remote_location->file_type_ == FileType::Ringtone);
     if (full_remote_location->get_id() == ringtone_id) {
       return file_view.get_main_file_id();
     }
@@ -1120,7 +1120,8 @@ void NotificationSettingsManager::add_saved_ringtone(td_api::object_ptr<td_api::
   if (file_view.size() > td_->option_manager_->get_option_integer("notification_sound_size_max")) {
     return promise.set_error(400, "Notification sound file is too big");
   }
-  auto file_type = file_view.get_type();
+  const auto *main_remote_location = file_view.get_main_remote_location();
+  auto file_type = main_remote_location != nullptr ? main_remote_location->file_type_ : file_view.get_type();
   int32 duration = 0;
   switch (file_type) {
     case FileType::Audio:
@@ -1135,12 +1136,11 @@ void NotificationSettingsManager::add_saved_ringtone(td_api::object_ptr<td_api::
   if (duration > td_->option_manager_->get_option_integer("notification_sound_duration_max")) {
     return promise.set_error(400, "Notification sound is too long");
   }
-  const auto *main_remote_location = file_view.get_main_remote_location();
   if (main_remote_location != nullptr && !file_view.is_encrypted()) {
-    CHECK(main_remote_location->is_document());
     if (main_remote_location->is_web()) {
       return promise.set_error(400, "Can't use web document as notification sound");
     }
+    CHECK(main_remote_location->is_document());
 
     FileId ringtone_file_id = file_view.get_main_file_id();
     if (file_type != FileType::Ringtone) {
@@ -1325,9 +1325,9 @@ void NotificationSettingsManager::remove_saved_ringtone(int64 ringtone_id, Promi
   for (auto &file_id : saved_ringtone_file_ids_) {
     auto file_view = td_->file_manager_->get_file_view(file_id);
     CHECK(!file_view.empty());
-    CHECK(file_view.get_type() == FileType::Ringtone);
     const auto *full_remote_location = file_view.get_full_remote_location();
     CHECK(full_remote_location != nullptr);
+    CHECK(full_remote_location->file_type_ == FileType::Ringtone);
     if (full_remote_location->get_id() == ringtone_id) {
       send_save_ringtone_query(
           file_view.get_main_file_id(), true,
@@ -1365,9 +1365,9 @@ void NotificationSettingsManager::on_remove_saved_ringtone(int64 ringtone_id, Pr
   for (auto it = saved_ringtone_file_ids_.begin(); it != saved_ringtone_file_ids_.end(); ++it) {
     auto file_view = td_->file_manager_->get_file_view(*it);
     CHECK(!file_view.empty());
-    CHECK(file_view.get_type() == FileType::Ringtone);
     const auto *full_remote_location = file_view.get_full_remote_location();
     CHECK(full_remote_location != nullptr);
+    CHECK(full_remote_location->file_type_ == FileType::Ringtone);
     if (full_remote_location->get_id() == ringtone_id) {
       saved_ringtone_file_ids_.erase(it);
       saved_ringtone_hash_ = 0;
@@ -1440,7 +1440,6 @@ void NotificationSettingsManager::reload_saved_ringtones(Promise<Unit> &&promise
   }
   reload_saved_ringtones_queries_.push_back(std::move(promise));
   if (reload_saved_ringtones_queries_.size() == 1) {
-    are_saved_ringtones_reloaded_ = true;
     auto query_promise = PromiseCreator::lambda(
         [actor_id = actor_id(this)](Result<telegram_api::object_ptr<telegram_api::account_SavedRingtones>> &&result) {
           send_closure(actor_id, &NotificationSettingsManager::on_reload_saved_ringtones, false, std::move(result));
@@ -1456,7 +1455,6 @@ void NotificationSettingsManager::repair_saved_ringtones(Promise<Unit> &&promise
 
   repair_saved_ringtones_queries_.push_back(std::move(promise));
   if (repair_saved_ringtones_queries_.size() == 1u) {
-    are_saved_ringtones_reloaded_ = true;
     auto query_promise = PromiseCreator::lambda(
         [actor_id = actor_id(this)](Result<telegram_api::object_ptr<telegram_api::account_SavedRingtones>> &&result) {
           send_closure(actor_id, &NotificationSettingsManager::on_reload_saved_ringtones, true, std::move(result));
@@ -1537,9 +1535,9 @@ NotificationSettingsManager::get_update_saved_notification_sounds_object() const
   auto ringtone_ids = transform(saved_ringtone_file_ids_, [file_manager = td_->file_manager_.get()](FileId file_id) {
     auto file_view = file_manager->get_file_view(file_id);
     CHECK(!file_view.empty());
-    CHECK(file_view.get_type() == FileType::Ringtone);
     const auto *full_remote_location = file_view.get_full_remote_location();
     CHECK(full_remote_location != nullptr);
+    CHECK(full_remote_location->file_type_ == FileType::Ringtone);
     return full_remote_location->get_id();
   });
   return td_api::make_object<td_api::updateSavedNotificationSounds>(std::move(ringtone_ids));
@@ -1552,7 +1550,7 @@ string NotificationSettingsManager::get_saved_ringtones_database_key() {
 void NotificationSettingsManager::save_saved_ringtones_to_database() const {
   RingtoneListLogEvent ringtone_list_log_event{saved_ringtone_hash_, saved_ringtone_file_ids_};
   G()->td_db()->get_binlog_pmc()->set(get_saved_ringtones_database_key(),
-                                      log_event_store(ringtone_list_log_event).as_slice().str());
+                                      log_event_store(ringtone_list_log_event, false).as_slice().str());
 }
 
 void NotificationSettingsManager::on_saved_ringtones_updated(bool from_database) {

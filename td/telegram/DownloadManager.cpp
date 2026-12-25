@@ -10,6 +10,7 @@
 #include "td/telegram/files/FileSourceId.hpp"
 #include "td/telegram/Global.h"
 #include "td/telegram/logevent/LogEvent.h"
+#include "td/telegram/misc.h"
 #include "td/telegram/TdDb.h"
 
 #include "td/actor/MultiPromise.h"
@@ -107,6 +108,13 @@ class DownloadManagerImpl final : public DownloadManager {
     }
 
     promise.set_value(Unit());
+  }
+
+  void get_current_state(vector<td_api::object_ptr<td_api::Update>> &updates) const final {
+    if (!is_inited_) {
+      return;
+    }
+    updates.push_back(sent_counters_.get_update_file_downloads_object());
   }
 
   void remove_file(FileId file_id, FileSourceId file_source_id, bool delete_from_cache, Promise<Unit> promise) final {
@@ -216,14 +224,12 @@ class DownloadManagerImpl final : public DownloadManager {
       return;
     }
 
-    if (limit <= 0) {
-      return promise.set_error(400, "Limit must be positive");
-    }
+    TRY_STATUS_PROMISE(promise, check_limit(limit, false));
     int64 offset_int64 = std::numeric_limits<int64>::max();
     if (!offset.empty()) {
       auto r_offset = to_integer_safe<int64>(offset);
       if (r_offset.is_error()) {
-        return promise.set_error(400, "Invalid offset");
+        return promise.set_error(400, "Invalid offset specified");
       }
       offset_int64 = r_offset.move_as_ok();
     }
@@ -406,7 +412,7 @@ class DownloadManagerImpl final : public DownloadManager {
     to_save.created_at = file_info.created_at;
     to_save.completed_at = file_info.completed_at;
     to_save.file_id = file_info.file_id;
-    G()->td_db()->get_binlog_pmc()->set(pmc_key(file_info), log_event_store(to_save).as_slice().str());
+    G()->td_db()->get_binlog_pmc()->set(pmc_key(file_info), log_event_store(to_save, false).as_slice().str());
   }
 
   static void remove_from_database(const FileInfo &file_info) {
@@ -678,7 +684,7 @@ class DownloadManagerImpl final : public DownloadManager {
       G()->td_db()->get_binlog_pmc()->erase("dlds_counter");
     } else {
       cancel_timeout();
-      G()->td_db()->get_binlog_pmc()->set("dlds_counter", log_event_store(counters_).as_slice().str());
+      G()->td_db()->get_binlog_pmc()->set("dlds_counter", log_event_store(counters_, false).as_slice().str());
     }
     sent_counters_ = counters_;
     callback_->update_counters(counters_);

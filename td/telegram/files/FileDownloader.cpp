@@ -255,6 +255,7 @@ Result<size_t> FileDownloader::process_part(Part part, NetQueryPtr net_query) {
     return Status::Error("Part size is more than requested");
   }
   if (bytes.empty()) {
+    next_part_stop_ = true;
     return 0;
   }
 
@@ -272,8 +273,10 @@ Result<size_t> FileDownloader::process_part(Part part, NetQueryPtr net_query) {
     ctr_state.decrypt(bytes.as_slice(), bytes.as_mutable_slice());
   }
   if (encryption_key_.is_secret()) {
+    if (next_part_stop_) {
+      return Status::Error("Receive non-empty part after the end of the file");
+    }
     LOG_CHECK(next_part_ == part.id) << tag("expected part.id", next_part_) << "!=" << tag("part.id", part.id);
-    CHECK(!next_part_stop_);
     next_part_++;
     if (part.size % 16 != 0) {
       next_part_stop_ = true;
@@ -469,6 +472,9 @@ void FileDownloader::hangup_shared() {
 }
 
 void FileDownloader::update_downloaded_part(int64 offset, int64 limit, int64 max_resource_limit) {
+  if (stop_flag_) {
+    return;
+  }
   if (parts_manager_.get_streaming_offset() != offset) {
     auto begin_part_id = parts_manager_.set_streaming_offset(offset, limit);
     auto new_end_part_id = limit <= 0 ? parts_manager_.get_part_count()
@@ -561,7 +567,7 @@ void FileDownloader::start_up() {
        file_type == FileType::VideoStory || file_type == FileType::SelfDestructingVideo ||
        file_type == FileType::SelfDestructingVideoNote || file_type == FileType::SelfDestructingVoiceNote ||
        (file_type == FileType::Encrypted && size_ > (1 << 20)))) {
-    delay_dispatcher_ = create_actor<DelayDispatcher>("DelayDispatcher", 0.003, actor_shared(this, 1));
+    delay_dispatcher_ = create_actor<DelayDispatcher>("DelayDispatcher", actor_shared(this, 1));
     next_delay_ = 0.05;
   }
   resource_state_.set_unit_size(parts_manager_.get_part_size());

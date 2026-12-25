@@ -46,6 +46,7 @@
 #include "td/actor/actor.h"
 #include "td/actor/MultiPromise.h"
 #include "td/actor/MultiTimeout.h"
+#include "td/actor/Timeout.h"
 
 #include "td/utils/common.h"
 #include "td/utils/ExpiringFlatHashMap.h"
@@ -125,7 +126,7 @@ class UserManager final : public Actor {
 
   void set_my_online_status(bool is_online, bool send_update, bool is_local);
 
-  UserId on_get_user(telegram_api::object_ptr<telegram_api::User> &&user, const char *source);
+  UserId on_get_user(telegram_api::object_ptr<telegram_api::User> &&user_ptr, const char *source);
 
   void on_get_users(vector<telegram_api::object_ptr<telegram_api::User>> &&users, const char *source);
 
@@ -184,8 +185,6 @@ class UserManager final : public Actor {
 
   void on_update_user_referral_program_info(UserId user_id, ReferralProgramInfo &&referral_program_info);
 
-  void on_update_user_verifier_settings(UserId user_id, unique_ptr<BotVerifierSettings> &&verifier_settings);
-
   void on_update_user_need_phone_number_privacy_exception(UserId user_id, bool need_phone_number_privacy_exception);
 
   void on_update_user_charge_paid_message_stars(UserId user_id, int64 charge_paid_message_stars);
@@ -226,6 +225,8 @@ class UserManager final : public Actor {
   void on_ignored_restriction_reasons_changed();
 
   void on_update_freeze_state(int32 freeze_since_date, int32 freeze_until_date, string freeze_appeal_url);
+
+  void on_frozen_method_invalid_error();
 
   void invalidate_user_full(UserId user_id);
 
@@ -475,8 +476,10 @@ class UserManager final : public Actor {
   void get_user_profile_photos(UserId user_id, int32 offset, int32 limit,
                                Promise<td_api::object_ptr<td_api::chatPhotos>> &&promise);
 
+  int32 get_user_photos_generation(UserId user_id);
+
   void on_get_user_photos(UserId user_id, int32 offset, int32 limit, int32 total_count,
-                          vector<telegram_api::object_ptr<telegram_api::Photo>> photos);
+                          vector<telegram_api::object_ptr<telegram_api::Photo>> photos, bool is_outdated);
 
   void reload_user_profile_photo(UserId user_id, int64 photo_id, Promise<Unit> &&promise);
 
@@ -498,7 +501,7 @@ class UserManager final : public Actor {
                             Promise<td_api::object_ptr<td_api::audios>> &&promise);
 
   void on_get_user_saved_music(UserId user_id, int32 offset, int32 limit, int32 total_count,
-                               vector<telegram_api::object_ptr<telegram_api::Document>> documents);
+                               vector<telegram_api::object_ptr<telegram_api::Document>> documents, int32 generation);
 
   void reload_user_saved_music(UserId user_id, int64 document_id, int64 access_hash, Promise<Unit> &&promise);
 
@@ -878,6 +881,7 @@ class UserManager final : public Actor {
     vector<Photo> photos;
     int32 count = -1;
     int32 offset = -1;
+    int32 generation = 0;  // increased after each local change
   };
 
   struct PendingGetSavedMusicRequest {
@@ -891,6 +895,7 @@ class UserManager final : public Actor {
     vector<FileId> saved_music_file_ids;
     int32 count = -1;
     int32 offset = -1;
+    int32 generation = 0;  // increased after each local change
   };
 
   class UserLogEvent;
@@ -914,6 +919,12 @@ class UserManager final : public Actor {
   void start_up() final;
 
   void tear_down() final;
+
+  static void on_reload_freeze_state_timeout(void *user_manager_ptr);
+
+  void reload_freeze_state();
+
+  void on_reload_freeze_state();
 
   static void on_user_online_timeout_callback(void *user_manager_ptr, int64 user_id_long);
 
@@ -1106,7 +1117,7 @@ class UserManager final : public Actor {
 
   void add_set_profile_photo_to_cache(UserId user_id, Photo &&photo, bool is_fallback);
 
-  bool delete_my_profile_photo_from_cache(int64 profile_photo_id);
+  bool delete_my_profile_photo_from_cache(int64 profile_photo_id, bool was_in_list);
 
   void toggle_username_is_active_impl(string &&username, bool is_active, Promise<Unit> &&promise);
 
@@ -1177,6 +1188,10 @@ class UserManager final : public Actor {
 
   void on_clear_imported_contacts(vector<Contact> &&contacts, vector<size_t> contacts_unique_id,
                                   std::pair<vector<size_t>, vector<Contact>> &&to_add, Promise<Unit> &&promise);
+
+  void on_change_imported_contacts_failed(Status error, Promise<Unit> &&promise);
+
+  void finish_pending_imported_contacts_clear();
 
   void update_contacts_hints(const User *u, UserId user_id, bool from_database);
 
@@ -1409,6 +1424,11 @@ class UserManager final : public Actor {
   int32 freeze_since_date_ = 0;
   int32 freeze_until_date_ = 0;
   string freeze_appeal_url_;
+  static constexpr double FREEZE_STATE_RELOAD_DELAY = 60.0;
+  bool is_reloading_freeze_state_ = false;
+  bool has_frozen_held_queries_ = false;
+  double next_freeze_state_reload_time_ = 0.0;
+  Timeout reload_freeze_state_timeout_;
 
   struct ContactBirthdates {
     vector<std::pair<UserId, Birthdate>> users_;

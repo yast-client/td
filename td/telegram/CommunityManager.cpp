@@ -21,6 +21,7 @@
 #include "td/telegram/files/FileManager.h"
 #include "td/telegram/Global.h"
 #include "td/telegram/logevent/LogEvent.h"
+#include "td/telegram/logevent/LogEventHelper.h"
 #include "td/telegram/MessageSender.h"
 #include "td/telegram/MessagesManager.h"
 #include "td/telegram/misc.h"
@@ -118,8 +119,7 @@ class GetFullCommunityQuery final : public Td::ResultHandler {
       return on_error(Status::Error(500, "Receive invalid response"));
     }
     td_->community_manager_->on_get_community_full(
-        telegram_api::move_object_as<telegram_api::communityFull>(ptr->full_chat_));
-    promise_.set_value(Unit());
+        community_id_, telegram_api::move_object_as<telegram_api::communityFull>(ptr->full_chat_), std::move(promise_));
   }
 
   void on_error(Status status) final {
@@ -878,7 +878,8 @@ CommunityManager::CommunityDialog::CommunityDialog(const telegram_api::object_pt
 }
 
 void CommunityManager::CommunityDialog::add_dependencies(Dependencies &dependencies) const {
-  dependencies.add_dialog_and_dependencies(dialog_id_);
+  // must not depend on the chat itself, because message database can be disabled
+  dependencies.add_dialog_dependencies(dialog_id_);
 }
 
 td_api::object_ptr<td_api::communityChat> CommunityManager::CommunityDialog::get_community_chat_object(
@@ -921,6 +922,7 @@ void CommunityManager::CommunityFull::store(StorerT &storer) const {
   bool has_banned_count = banned_count != 0;
   bool has_peer_link_requests_pending = peer_link_requests_pending != 0;
   bool has_notification_settings = notification_settings.is_synchronized;
+  bool has_expires_at = expires_at != 0.0;
   BEGIN_STORE_FLAGS();
   STORE_FLAG(has_about);
   STORE_FLAG(has_photo);
@@ -928,6 +930,7 @@ void CommunityManager::CommunityFull::store(StorerT &storer) const {
   STORE_FLAG(has_banned_count);
   STORE_FLAG(has_peer_link_requests_pending);
   STORE_FLAG(has_notification_settings);
+  STORE_FLAG(has_expires_at);
   END_STORE_FLAGS();
   store(dialogs, storer);
   if (has_about) {
@@ -948,6 +951,9 @@ void CommunityManager::CommunityFull::store(StorerT &storer) const {
   if (has_notification_settings) {
     store(notification_settings, storer);
   }
+  if (has_expires_at) {
+    store_time(expires_at, storer);
+  }
 }
 
 template <class ParserT>
@@ -959,6 +965,7 @@ void CommunityManager::CommunityFull::parse(ParserT &parser) {
   bool has_banned_count;
   bool has_peer_link_requests_pending;
   bool has_notification_settings;
+  bool has_expires_at;
   BEGIN_PARSE_FLAGS();
   PARSE_FLAG(has_about);
   PARSE_FLAG(has_photo);
@@ -966,6 +973,7 @@ void CommunityManager::CommunityFull::parse(ParserT &parser) {
   PARSE_FLAG(has_banned_count);
   PARSE_FLAG(has_peer_link_requests_pending);
   PARSE_FLAG(has_notification_settings);
+  PARSE_FLAG(has_expires_at);
   END_PARSE_FLAGS();
   parse(dialogs, parser);
   if (has_about) {
@@ -985,6 +993,9 @@ void CommunityManager::CommunityFull::parse(ParserT &parser) {
   }
   if (has_notification_settings) {
     parse(notification_settings, parser);
+  }
+  if (has_expires_at) {
+    parse_time(expires_at, parser);
   }
 }
 
@@ -1103,7 +1114,7 @@ string CommunityManager::get_community_database_key(CommunityId community_id) {
 }
 
 string CommunityManager::get_community_database_value(const Community *c) {
-  return log_event_store(*c).as_slice().str();
+  return log_event_store(*c, true).as_slice().str();
 }
 
 void CommunityManager::save_community_to_database(Community *c, CommunityId community_id) {
@@ -1246,6 +1257,14 @@ void CommunityManager::on_load_community_from_database(CommunityId community_id,
   set_promises(promises);
 }
 
+bool CommunityManager::is_community_channel_id(ChannelId channel_id) {
+  auto id = channel_id.get();
+  if (G()->is_test_dc()) {
+    return 1500000000000 <= id && id < 1600000000000;
+  }
+  return 1090000000000 <= id && id < 1100000000000;
+}
+
 bool CommunityManager::have_community(CommunityId community_id) const {
   return communities_.count(community_id) > 0;
 }
@@ -1274,7 +1293,7 @@ CommunityManager::CommunityFull *CommunityManager::get_community_full(CommunityI
     return nullptr;
   }
 
-  if (!only_local && !td_->auth_manager_->is_bot()) {
+  if (!only_local && community_full->is_expired() && !td_->auth_manager_->is_bot()) {
     reload_community_full(community_id, Auto(), source);
   }
 
@@ -1432,12 +1451,13 @@ void CommunityManager::on_get_community(telegram_api::community &community, cons
   }();
   Community *c = add_community(community_id, "on_get_community");
   if (c->access_hash != access_hash && (!is_min || c->access_hash == 0)) {
-    c->access_hash = access_hash;
     if (access_hash == 0 || c->access_hash == 0) {
+      // have_access has changed
       c->is_changed = true;
     } else {
       c->need_save_to_database = true;
     }
+    c->access_hash = access_hash;
   }
   if (c->date != community.date_ && (!is_min || c->date == 0)) {
     c->date = community.date_;
@@ -1487,12 +1507,13 @@ void CommunityManager::on_get_community_forbidden(telegram_api::communityForbidd
   auto access_hash = community.access_hash_;
   Community *c = add_community(community_id, "on_get_community_forbidden");
   if (c->access_hash != access_hash) {
-    c->access_hash = access_hash;
     if (access_hash == 0 || c->access_hash == 0) {
+      // have_access has changed
       c->is_changed = true;
     } else {
       c->need_save_to_database = true;
     }
+    c->access_hash = access_hash;
   }
   if (c->date != 0) {
     c->date = 0;
@@ -1538,6 +1559,10 @@ void CommunityManager::on_update_community_photo(Community *c, CommunityId commu
       if (community_full != nullptr) {
         on_update_community_full_photo(community_full, community_id, Photo());
         if (c->photo.small_file_id.is_valid()) {
+          if (community_full->expires_at > 0.0) {
+            community_full->expires_at = 0.0;
+            community_full->need_save_to_database = true;
+          }
           reload_community_full(community_id, Auto(), "on_update_community_photo");
         }
         update_community_full(community_full, community_id, "on_update_community_photo");
@@ -1596,7 +1621,7 @@ void CommunityManager::save_community_full(const CommunityFull *community_full, 
   LOG(INFO) << "Trying to save to database full " << community_id;
   CHECK(community_full != nullptr);
   G()->td_db()->get_sqlite_pmc()->set(get_community_full_database_key(community_id),
-                                      log_event_store(*community_full).as_slice().str(), Auto());
+                                      log_event_store(*community_full, true).as_slice().str(), Auto());
 }
 
 CommunityManager::CommunityFull *CommunityManager::get_community_full_force(CommunityId community_id, bool only_local,
@@ -1655,16 +1680,18 @@ void CommunityManager::on_load_community_full_from_database(CommunityId communit
     G()->td_db()->get_sqlite_pmc()->erase(get_community_full_database_key(community_id), Auto());
     return;
   }
+  for (auto &dialog : community_full->dialogs) {
+    td_->dialog_manager_->force_create_dialog(dialog.get_dialog_id(), source, true);
+  }
 
   Community *c = get_community(community_id);
   CHECK(c != nullptr);
 
-  bool need_reload_community_full = false;
   if (!is_same_dialog_photo(td_->file_manager_.get(), community_id.get_fake_dialog_id(), community_full->photo,
                             c->photo, false)) {
     community_full->photo = Photo();
     if (c->photo.small_file_id.is_valid()) {
-      need_reload_community_full = true;
+      community_full->expires_at = 0.0;
     }
   }
   auto photo = std::move(community_full->photo);
@@ -1674,14 +1701,14 @@ void CommunityManager::on_load_community_full_from_database(CommunityId communit
   community_full->is_update_community_full_sent = true;
   update_community_full(community_full, community_id, "on_load_community_full_from_database", true);
 
-  if (need_reload_community_full) {
+  if (community_full->expires_at == 0.0) {
     reload_community_full(community_id, Auto(), "on_load_community_full_from_database");
   }
 }
 
 void CommunityManager::get_community_full(CommunityId community_id,
                                           Promise<td_api::object_ptr<td_api::communityFullInfo>> &&promise) {
-  auto community_full = get_community_full_force(community_id, true, "get_community_full");
+  auto community_full = get_community_full_force(community_id, false, "get_community_full");
   if (community_full != nullptr) {
     return promise.set_value(get_community_full_info_object(community_id, community_full));
   }
@@ -1719,15 +1746,21 @@ void CommunityManager::reload_community_full(CommunityId community_id, Promise<U
   get_community_full_queries_.add_query(community_id.get(), std::move(send_query), std::move(promise));
 }
 
-void CommunityManager::on_get_community_full(telegram_api::object_ptr<telegram_api::communityFull> &&community) {
-  CommunityId community_id(community->id_);
+void CommunityManager::on_get_community_full(CommunityId community_id,
+                                             telegram_api::object_ptr<telegram_api::communityFull> &&community,
+                                             Promise<Unit> &&promise) {
+  if (CommunityId(community->id_) != community_id) {
+    LOG(ERROR) << "Receive full " << CommunityId(community->id_) << " instead of " << community_id;
+    return promise.set_error(500, "Receive invalid response");
+  }
   auto c = get_community(community_id);
   if (c == nullptr) {
     LOG(ERROR) << "Can't find " << community_id;
-    return;
+    return promise.set_error(500, "Receive invalid response");
   }
 
   CommunityFull *community_full = add_community_full(community_id);
+  community_full->expires_at = Time::now() + COMMUNITY_FULL_EXPIRE_TIME;
   auto community_dialogs =
       transform(std::move(community->linked_peers_), [](auto &&linked_peer) { return CommunityDialog(linked_peer); });
   td::remove_if(community_dialogs, [td = td_](const CommunityDialog &dialog) {
@@ -1766,6 +1799,7 @@ void CommunityManager::on_get_community_full(telegram_api::object_ptr<telegram_a
   update_community_full(community_full, community_id, "on_get_community_full");
 
   on_update_community_notify_settings(community_id, std::move(community->notify_settings_), "on_get_community_full");
+  promise.set_value(Unit());
 }
 
 void CommunityManager::on_update_community_notify_settings(
@@ -2108,7 +2142,11 @@ void CommunityManager::create_community(const string &name, DialogId dialog_id, 
                                         Promise<td_api::object_ptr<td_api::communityId>> &&promise) {
   TRY_STATUS_PROMISE(
       promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Read, "create_community"));
-  td_->create_handler<CreateCommunityQuery>(std::move(promise))->send(name, dialog_id, is_hidden);
+  auto title = clean_name(name, MAX_TITLE_LENGTH);
+  if (title.empty()) {
+    return promise.set_error(400, "Name must be non-empty");
+  }
+  td_->create_handler<CreateCommunityQuery>(std::move(promise))->send(title, dialog_id, is_hidden);
 }
 
 void CommunityManager::finish_create_community(CommunityId community_id,
@@ -2248,9 +2286,7 @@ void CommunityManager::get_community_add_dialog_requests(
   if (!have_community(community_id)) {
     return promise.set_error(400, "Community not found");
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   td_->create_handler<GetCommunityPeerLinkRequestsQuery>(std::move(promise))->send(community_id, offset, limit);
 }
 
@@ -2354,12 +2390,7 @@ void CommunityManager::get_community_administrators(
 void CommunityManager::get_community_banned_participants(
     CommunityId community_id, const string &query, int32 offset, int32 limit,
     Promise<td_api::object_ptr<td_api::communityBannedMembers>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_GET_COMMUNITY_BANNED_PARTICIPANTS) {
-    limit = MAX_GET_COMMUNITY_BANNED_PARTICIPANTS;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_COMMUNITY_BANNED_PARTICIPANTS, true));
   if (offset < 0) {
     return promise.set_error(400, "Parameter offset must be non-negative");
   }

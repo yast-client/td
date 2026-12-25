@@ -42,7 +42,11 @@ static std::pair<td_api::object_ptr<td_api::Function>, string> to_request(Slice 
 
   string extra;
   if (json_value.get_object().has_field("@extra")) {
-    extra = json_encode<string>(json_value.get_object().extract_field("@extra"));
+    auto extra_value = json_value.get_object().extract_field("@extra");
+    if (!is_valid_utf8_json_value(extra_value)) {
+      return {get_return_error_function("Strings must be encoded in UTF-8"), string()};
+    }
+    extra = json_encode<string>(extra_value);
   }
 
   td_api::object_ptr<td_api::Function> func;

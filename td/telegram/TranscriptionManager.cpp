@@ -255,7 +255,7 @@ void TranscriptionManager::load_trial_parameters() {
 
 void TranscriptionManager::save_trial_parameters() {
   G()->td_db()->get_binlog_pmc()->set(get_trial_parameters_database_key(),
-                                      log_event_store(trial_parameters_).as_slice().str());
+                                      log_event_store(trial_parameters_, false).as_slice().str());
 }
 
 void TranscriptionManager::on_update_trial_parameters(int32 weekly_number, int32 duration_max, int32 cooldown_until) {
@@ -692,6 +692,7 @@ td_api::object_ptr<td_api::speechRecognitionModels> TranscriptionManager::get_sp
   vector<td_api::object_ptr<td_api::speechRecognitionModel>> result;
   td_api::object_ptr<td_api::document> language_detection_model;
   td_api::object_ptr<td_api::document> voice_activity_detection_model;
+  td_api::object_ptr<td_api::document> paragraph_splitting_model;
   vector<FileId> file_ids;
   for (auto &model : models) {
     td::remove_if(model->languages_, [](const string &language_code) { return language_code.empty(); });
@@ -700,6 +701,8 @@ td_api::object_ptr<td_api::speechRecognitionModels> TranscriptionManager::get_sp
       special_model = &language_detection_model;
     } else if (td::contains(model->languages_, "silero-vad")) {
       special_model = &voice_activity_detection_model;
+    } else if (td::contains(model->languages_, "tinypar")) {
+      special_model = &paragraph_splitting_model;
     }
     if (special_model != nullptr) {
       if (model->languages_.size() != 1u || *special_model != nullptr) {
@@ -735,7 +738,8 @@ td_api::object_ptr<td_api::speechRecognitionModels> TranscriptionManager::get_sp
   }
 
   return td_api::make_object<td_api::speechRecognitionModels>(std::move(result), std::move(language_detection_model),
-                                                              std::move(voice_activity_detection_model));
+                                                              std::move(voice_activity_detection_model),
+                                                              std::move(paragraph_splitting_model));
 }
 
 void TranscriptionManager::subscribe_to_transcribed_audio_updates(int64 transcription_id,

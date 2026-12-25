@@ -1673,6 +1673,16 @@ class WebPageBlockList final : public WebPageBlock {
     return index_mask;
   }
 
+  const string *get_login_button_url(int64 button_id) const final {
+    for (const auto &item : items) {
+      const auto *url = get_web_page_blocks_login_button_url(item.page_blocks, button_id);
+      if (url != nullptr) {
+        return url;
+      }
+    }
+    return nullptr;
+  }
+
   unique_ptr<WebPageBlock> clone(CloneContext &context) const final {
     auto new_items = transform(items, [&](const Item &item) { return item.clone(context); });
     return td::make_unique<WebPageBlockList>(std::move(new_items), start, is_reversed, type);
@@ -1816,13 +1826,13 @@ class WebPageBlockButtonRow final : public WebPageBlock {
     }
 
     telegram_api::object_ptr<telegram_api::pageButton> get_input_page_button(InputContext &context) const {
-      auto input_button = button.get_input_keyboard_inline_button(context.td_->user_manager_.get());
+      auto input_button = button.get_input_keyboard_inline_button(context.td_);
       return telegram_api::make_object<telegram_api::pageButton>(
           0, text.get_input_rich_text(context), std::move(input_button->type_), style.get_input_rich_button_style());
     }
 
     td_api::object_ptr<td_api::inlineButton> get_inline_button_object(Context *context) const {
-      auto button_object = button.get_inline_keyboard_button_object(context->td_->user_manager_.get());
+      auto button_object = button.get_inline_keyboard_button_object(context->td_);
       return td_api::make_object<td_api::inlineButton>(
           text.get_rich_text_object(context), style.get_button_style_object(), std::move(button_object->type_));
     }
@@ -1903,6 +1913,16 @@ class WebPageBlockButtonRow final : public WebPageBlock {
       index_mask |= button.get_index_mask();
     }
     return index_mask;
+  }
+
+  const string *get_login_button_url(int64 button_id) const final {
+    for (const auto &button : buttons) {
+      const auto *url = button.button.get_login_url(button_id);
+      if (url != nullptr) {
+        return url;
+      }
+    }
+    return WebPageBlock::get_login_button_url(button_id);
   }
 
   unique_ptr<WebPageBlock> clone(CloneContext &context) const final {
@@ -3470,6 +3490,14 @@ class WebPageBlockDetails final : public WebPageBlock {
     return header.get_index_mask() | get_web_page_blocks_index_mask(page_blocks);
   }
 
+  const string *get_login_button_url(int64 button_id) const final {
+    const auto *url = get_web_page_blocks_login_button_url(page_blocks, button_id);
+    if (url != nullptr) {
+      return url;
+    }
+    return WebPageBlock::get_login_button_url(button_id);
+  }
+
   unique_ptr<WebPageBlock> clone(CloneContext &context) const final {
     return td::make_unique<WebPageBlockDetails>(header.clone(context), clone_web_page_blocks(page_blocks, context),
                                                 is_open);
@@ -3582,6 +3610,14 @@ class WebPageBlockBlockQuoteBlocks final : public WebPageBlock {
 
   int32 get_index_mask() const final {
     return get_web_page_blocks_index_mask(page_blocks) | caption.get_index_mask();
+  }
+
+  const string *get_login_button_url(int64 button_id) const final {
+    const auto *url = get_web_page_blocks_login_button_url(page_blocks, button_id);
+    if (url != nullptr) {
+      return url;
+    }
+    return WebPageBlock::get_login_button_url(button_id);
   }
 
   unique_ptr<WebPageBlock> clone(CloneContext &context) const final {
@@ -4471,6 +4507,16 @@ vector<CustomEmojiId> WebPageBlock::get_custom_emoji_ids() const {
   return custom_emoji_ids;
 }
 
+const string *WebPageBlock::get_login_button_url(int64 button_id) const {
+  const string *result = nullptr;
+  for_each_rich_text(true, [&](const RichText &text) {
+    if (result == nullptr) {
+      result = text.get_login_button_url(button_id);
+    }
+  });
+  return result;
+}
+
 template <class F>
 void WebPageBlock::call_impl(Type type, const WebPageBlock *ptr, F &&f) {
   switch (type) {
@@ -4565,8 +4611,7 @@ template <class ParserT>
 unique_ptr<WebPageBlock> WebPageBlock::parse(ParserT &parser) {
   Type type;
   td::parse(type, parser);
-  if (static_cast<int32>(type) < 0 || static_cast<int32>(type) >= static_cast<int32>(Type::Size)) {
-    parser.set_error(PSTRING() << "Can't parse unknown BlockType " << static_cast<int32>(type));
+  if (parser.get_error() != nullptr) {
     return nullptr;
   }
   unique_ptr<WebPageBlock> res;
@@ -4901,6 +4946,17 @@ int32 get_web_page_blocks_index_mask(const vector<unique_ptr<WebPageBlock>> &pag
     index_mask |= page_block->get_index_mask();
   }
   return index_mask;
+}
+
+const string *get_web_page_blocks_login_button_url(const vector<unique_ptr<WebPageBlock>> &page_blocks,
+                                                   int64 button_id) {
+  for (const auto &page_block : page_blocks) {
+    const auto *url = page_block->get_login_button_url(button_id);
+    if (url != nullptr) {
+      return url;
+    }
+  }
+  return nullptr;
 }
 
 vector<unique_ptr<WebPageBlock>> clone_web_page_blocks(const vector<unique_ptr<WebPageBlock>> &page_blocks,

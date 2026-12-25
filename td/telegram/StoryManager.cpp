@@ -19,6 +19,7 @@
 #include "td/telegram/files/FileManager.h"
 #include "td/telegram/files/FileType.h"
 #include "td/telegram/Global.h"
+#include "td/telegram/GroupCallManager.h"
 #include "td/telegram/HashtagHints.h"
 #include "td/telegram/logevent/LogEvent.h"
 #include "td/telegram/logevent/LogEventHelper.h"
@@ -26,6 +27,7 @@
 #include "td/telegram/MessageEntity.hpp"
 #include "td/telegram/MessageSender.h"
 #include "td/telegram/MessagesManager.h"
+#include "td/telegram/misc.h"
 #include "td/telegram/NotificationId.h"
 #include "td/telegram/NotificationManager.h"
 #include "td/telegram/OptionManager.h"
@@ -899,7 +901,7 @@ class TogglePinnedStoriesToTopQuery final : public Td::ResultHandler {
   }
 
   void on_error(Status status) final {
-    td_->dialog_manager_->on_get_dialog_error(dialog_id_, status, "GetStoriesViewsQuery");
+    td_->dialog_manager_->on_get_dialog_error(dialog_id_, status, "TogglePinnedStoriesToTopQuery");
     promise_.set_error(std::move(status));
   }
 };
@@ -1157,6 +1159,7 @@ class ReorderStoryAlbumsQuery final : public Td::ResultHandler {
 class DeleteStoryAlbumQuery final : public Td::ResultHandler {
   Promise<Unit> promise_;
   DialogId owner_dialog_id_;
+  StoryAlbumId story_album_id_;
 
  public:
   explicit DeleteStoryAlbumQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
@@ -1164,6 +1167,7 @@ class DeleteStoryAlbumQuery final : public Td::ResultHandler {
 
   void send(DialogId owner_dialog_id, StoryAlbumId story_album_id) {
     owner_dialog_id_ = owner_dialog_id;
+    story_album_id_ = story_album_id;
     auto input_peer = td_->dialog_manager_->get_input_peer(owner_dialog_id_, AccessRights::Read);
     CHECK(input_peer != nullptr);
     send_query(G()->net_query_creator().create(
@@ -1176,6 +1180,7 @@ class DeleteStoryAlbumQuery final : public Td::ResultHandler {
       return on_error(result_ptr.move_as_error());
     }
 
+    td_->story_manager_->on_story_album_deleted(owner_dialog_id_, story_album_id_);
     promise_.set_value(Unit());
   }
 
@@ -1202,8 +1207,11 @@ class UpdateStoryAlbumQuery final : public Td::ResultHandler {
             const vector<StoryId> &ordered_story_ids) {
     owner_dialog_id_ = owner_dialog_id;
     story_album_id_ = story_album_id;
-    deleted_story_ids_ = deleted_story_ids;
-    added_story_ids_ = added_story_ids;
+    // change the stories locally; only the changed stories must be restored in case of an error
+    deleted_story_ids_ =
+        td_->story_manager_->update_story_albums(owner_dialog_id_, deleted_story_ids, story_album_id_, false);
+    added_story_ids_ =
+        td_->story_manager_->update_story_albums(owner_dialog_id_, added_story_ids, story_album_id_, true);
     auto input_peer = td_->dialog_manager_->get_input_peer(owner_dialog_id_, AccessRights::Read);
     CHECK(input_peer != nullptr);
     send_query(G()->net_query_creator().create(
@@ -1314,7 +1322,7 @@ class GetChatsToSendStoriesQuery final : public Td::ResultHandler {
       }
       case telegram_api::messages_chatsSlice::ID: {
         auto chats = move_tl_object_as<telegram_api::messages_chatsSlice>(chats_ptr);
-        LOG(ERROR) << "Receive chatsSlice in result of GetCreatedPublicChannelsQuery";
+        LOG(ERROR) << "Receive chatsSlice in result of GetChatsToSendStoriesQuery";
         td_->story_manager_->on_get_dialogs_to_send_stories(std::move(chats->chats_));
         break;
       }
@@ -2428,7 +2436,7 @@ Status StoryManager::can_manage_story_albums(DialogId owner_dialog_id, const cha
 
 int32 StoryManager::get_story_viewers_expire_date(const Story *story) const {
   return story->expire_date_ +
-         narrow_cast<int32>(td_->option_manager_->get_option_integer("story_viewers_expiration_delay", 86400));
+         narrow_cast<int32>(td_->option_manager_->get_option_integer("story_viewers_expiration_delay"));
 }
 
 const StoryManager::Story *StoryManager::get_story(StoryFullId story_full_id) const {
@@ -2527,6 +2535,7 @@ StoryManager::Story *StoryManager::on_get_story_from_database(StoryFullId story_
     failed_to_load_story_full_ids_.insert(story_full_id);
     return nullptr;
   }
+  bool need_save_to_database = remove_deleted_story_album_ids(story_full_id.get_dialog_id(), story->album_ids_);
 
   Dependencies dependencies;
   add_story_dependencies(dependencies, story.get());
@@ -2545,7 +2554,7 @@ StoryManager::Story *StoryManager::on_get_story_from_database(StoryFullId story_
   CHECK(!is_inaccessible_story(story_full_id));
   CHECK(being_edited_stories_.count(story_full_id) == 0);
 
-  on_story_changed(story_full_id, result, true, false, true);
+  on_story_changed(story_full_id, result, true, need_save_to_database, !need_save_to_database);
 
   return result;
 }
@@ -2671,7 +2680,7 @@ void StoryManager::load_active_stories(StoryListId story_list_id, Promise<Unit> 
   }
   auto &story_list = get_story_list(story_list_id);
   if (story_list.list_last_story_date_ == MAX_DIALOG_DATE) {
-    return promise.set_error(404, "Not found");
+    return promise.set_error(404, "Not Found");
   }
 
   if (story_list.database_has_more_) {
@@ -2705,7 +2714,7 @@ void StoryManager::load_active_stories(StoryListId story_list_id, Promise<Unit> 
       }
       update_story_list_sent_total_count(story_list_id, story_list, "load_active_stories");
     }
-    return promise.set_error(404, "Not found");
+    return promise.set_error(404, "Not Found");
   }
 
   load_active_stories_from_server(story_list_id, story_list, !story_list.state_.empty(), std::move(promise));
@@ -2927,8 +2936,8 @@ void StoryManager::save_story_list(StoryListId story_list_id, string state, int3
   saved_story_list.state_ = std::move(state);
   saved_story_list.total_count_ = total_count;
   saved_story_list.has_more_ = has_more;
-  G()->td_db()->get_story_db_async()->add_active_story_list_state(story_list_id, log_event_store(saved_story_list),
-                                                                  Promise<Unit>());
+  G()->td_db()->get_story_db_async()->add_active_story_list_state(
+      story_list_id, log_event_store(saved_story_list, true), Promise<Unit>());
 }
 
 StoryManager::StoryList &StoryManager::get_story_list(StoryListId story_list_id) {
@@ -3042,9 +3051,7 @@ void StoryManager::toggle_dialog_stories_hidden(DialogId dialog_id, StoryListId 
 
 void StoryManager::get_dialog_pinned_stories(DialogId owner_dialog_id, StoryId from_story_id, int32 limit,
                                              Promise<td_api::object_ptr<td_api::stories>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(owner_dialog_id, false, AccessRights::Read,
                                                                         "get_dialog_pinned_stories"));
 
@@ -3082,9 +3089,7 @@ void StoryManager::on_get_dialog_pinned_stories(DialogId owner_dialog_id,
 
 void StoryManager::get_story_archive(DialogId owner_dialog_id, StoryId from_story_id, int32 limit,
                                      Promise<td_api::object_ptr<td_api::stories>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   if (from_story_id != StoryId() && !from_story_id.is_server()) {
     return promise.set_error(400, "Invalid value of parameter from_story_id specified");
   }
@@ -3242,12 +3247,7 @@ void StoryManager::on_get_dialog_expiring_stories(DialogId owner_dialog_id,
 
 void StoryManager::search_hashtag_posts(DialogId dialog_id, string hashtag, string offset, int32 limit,
                                         Promise<td_api::object_ptr<td_api::foundStories>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_SEARCH_STORIES) {
-    limit = MAX_SEARCH_STORIES;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_SEARCH_STORIES, true));
   if (dialog_id != DialogId()) {
     TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Read,
                                                                           "search_hashtag_posts"));
@@ -3270,24 +3270,14 @@ void StoryManager::search_hashtag_posts(DialogId dialog_id, string hashtag, stri
 
 void StoryManager::search_location_posts(td_api::object_ptr<td_api::locationAddress> &&address, string offset,
                                          int32 limit, Promise<td_api::object_ptr<td_api::foundStories>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_SEARCH_STORIES) {
-    limit = MAX_SEARCH_STORIES;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_SEARCH_STORIES, true));
 
   td_->create_handler<SearchStoriesQuery>(std::move(promise))->send(std::move(address), offset, limit);
 }
 
 void StoryManager::search_venue_posts(string venue_provider, string venue_id, string offset, int32 limit,
                                       Promise<td_api::object_ptr<td_api::foundStories>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_SEARCH_STORIES) {
-    limit = MAX_SEARCH_STORIES;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_SEARCH_STORIES, true));
 
   td_->create_handler<SearchStoriesQuery>(std::move(promise))->send(venue_provider, venue_id, offset, limit);
 }
@@ -3738,9 +3728,7 @@ void StoryManager::get_story_interactions(StoryId story_id, const string &query,
   if (story == nullptr) {
     return promise.set_error(400, "Story not found");
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   if (!story_id.is_server()) {
     return promise.set_value(td_api::make_object<td_api::storyInteractions>());
   }
@@ -3842,9 +3830,7 @@ void StoryManager::get_dialog_story_interactions(StoryFullId story_full_id, Reac
   if (story == nullptr) {
     return promise.set_error(400, "Story not found");
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   if (!story_full_id.get_story_id().is_server()) {
     return promise.set_value(td_api::make_object<td_api::storyInteractions>());
   }
@@ -3912,9 +3898,7 @@ void StoryManager::get_story_albums(DialogId owner_dialog_id,
 
 void StoryManager::get_story_album_stories(DialogId owner_dialog_id, StoryAlbumId story_album_id, int32 offset,
                                            int32 limit, Promise<td_api::object_ptr<td_api::stories>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
   TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(owner_dialog_id, false, AccessRights::Read,
                                                                         "get_story_album_stories"));
   TRY_STATUS_PROMISE(promise, check_story_album_id(story_album_id));
@@ -3950,8 +3934,9 @@ void StoryManager::on_get_story_album_stories(DialogId owner_dialog_id, StoryAlb
       vector<StoryId>()));
 }
 
-void StoryManager::update_story_albums(DialogId owner_dialog_id, const vector<StoryId> &story_ids,
-                                       StoryAlbumId story_album_id, bool is_add) {
+vector<StoryId> StoryManager::update_story_albums(DialogId owner_dialog_id, const vector<StoryId> &story_ids,
+                                                  StoryAlbumId story_album_id, bool is_add) {
+  vector<StoryId> changed_story_ids;
   for (auto story_id : story_ids) {
     auto story_full_id = StoryFullId{owner_dialog_id, story_id};
     auto *story = get_story_force(story_full_id, "update_story_albums");
@@ -3965,7 +3950,24 @@ void StoryManager::update_story_albums(DialogId owner_dialog_id, const vector<St
       td::remove(story->album_ids_, story_album_id);
     }
     on_story_changed(story_full_id, story, true, true);
+    changed_story_ids.push_back(story_id);
   }
+  return changed_story_ids;
+}
+
+void StoryManager::on_story_album_deleted(DialogId owner_dialog_id, StoryAlbumId story_album_id) {
+  // the album is removed from stories lazily, when they are loaded or returned to the app
+  deleted_story_album_full_ids_.insert({owner_dialog_id, story_album_id});
+}
+
+bool StoryManager::remove_deleted_story_album_ids(DialogId owner_dialog_id,
+                                                  vector<StoryAlbumId> &story_album_ids) const {
+  if (deleted_story_album_full_ids_.empty()) {
+    return false;
+  }
+  return td::remove_if(story_album_ids, [&](StoryAlbumId story_album_id) {
+    return deleted_story_album_full_ids_.count({owner_dialog_id, story_album_id}) != 0;
+  });
 }
 
 void StoryManager::create_story_album(DialogId owner_dialog_id, const string &title, const vector<StoryId> &story_ids,
@@ -4010,7 +4012,6 @@ void StoryManager::add_story_album_stories(DialogId owner_dialog_id, StoryAlbumI
   TRY_STATUS_PROMISE(promise, can_manage_story_albums(owner_dialog_id, "add_story_album_stories"));
   TRY_STATUS_PROMISE(promise, check_story_album_id(story_album_id));
   TRY_STATUS_PROMISE(promise, check_story_ids(story_ids, true));
-  update_story_albums(owner_dialog_id, story_ids, story_album_id, true);
   td_->create_handler<UpdateStoryAlbumQuery>(std::move(promise))
       ->send(owner_dialog_id, story_album_id, {}, {}, story_ids, {});
 }
@@ -4021,7 +4022,6 @@ void StoryManager::remove_story_album_stories(DialogId owner_dialog_id, StoryAlb
   TRY_STATUS_PROMISE(promise, can_manage_story_albums(owner_dialog_id, "remove_story_album_stories"));
   TRY_STATUS_PROMISE(promise, check_story_album_id(story_album_id));
   TRY_STATUS_PROMISE(promise, check_story_ids(story_ids, true));
-  update_story_albums(owner_dialog_id, story_ids, story_album_id, false);
   td_->create_handler<UpdateStoryAlbumQuery>(std::move(promise))
       ->send(owner_dialog_id, story_album_id, {}, story_ids, {}, {});
 }
@@ -4265,6 +4265,10 @@ td_api::object_ptr<td_api::story> StoryManager::get_story_object(StoryFullId sto
 
   story->is_update_sent_ = true;
 
+  // stories loaded before the album deletion can still have it
+  auto album_ids = story->album_ids_;
+  remove_deleted_story_album_ids(owner_dialog_id, album_ids);
+
   return td_api::make_object<td_api::story>(
       story_id.get(), td_->dialog_manager_->get_chat_id_object(owner_dialog_id, "get_story_object"),
       story->sender_dialog_id_ == DialogId()
@@ -4277,7 +4281,7 @@ td_api::object_ptr<td_api::story> StoryManager::get_story_object(StoryFullId sto
       get_story_content_object(td_, content, owner_dialog_id), std::move(story_areas),
       get_formatted_text_object(td_->user_manager_.get(), *caption, true, get_story_content_duration(td_, content)),
       td_->audios_manager_->get_audio_object(story->music_file_id_),
-      StoryAlbumId::get_story_album_ids_object(story->album_ids_));
+      StoryAlbumId::get_story_album_ids_object(album_ids));
 }
 
 td_api::object_ptr<td_api::stories> StoryManager::get_stories_object(int32 total_count,
@@ -4610,6 +4614,7 @@ StoryId StoryManager::on_get_new_story(DialogId owner_dialog_id,
       return false;
     });
     std::sort(album_ids.begin(), album_ids.end());
+    remove_deleted_story_album_ids(owner_dialog_id, album_ids);
     if (story->album_ids_ != album_ids) {
       story->album_ids_ = std::move(album_ids);
       is_changed = true;
@@ -4776,6 +4781,7 @@ void StoryManager::on_delete_story(StoryFullId story_full_id) {
 
   const Story *story = get_story_force(story_full_id, "on_delete_story");
   auto owner_dialog_id = story_full_id.get_dialog_id();
+  vector<Promise<Unit>> edit_promises;
   if (story != nullptr) {
     LOG(INFO) << "Delete " << story_full_id;
     if (story->is_update_sent_) {
@@ -4794,6 +4800,7 @@ void StoryManager::on_delete_story(StoryFullId story_full_id) {
       if (log_event_id != 0) {
         binlog_erase(G()->td_db()->get_binlog(), log_event_id);
       }
+      edit_promises = std::move(edited_stories_it->second->promises_);
       being_edited_stories_.erase(edited_stories_it);
     }
     edit_generations_.erase(story_full_id);
@@ -4812,6 +4819,8 @@ void StoryManager::on_delete_story(StoryFullId story_full_id) {
   }
 
   delete_story_from_database(story_full_id);
+
+  fail_promises(edit_promises, Status::Error(400, "Story not found"));
 }
 
 void StoryManager::delete_story_from_database(StoryFullId story_full_id) {
@@ -4859,7 +4868,7 @@ void StoryManager::on_story_changed(StoryFullId story_full_id, const Story *stor
       }
 
       G()->td_db()->get_story_db_async()->add_story(story_full_id, expires_at, NotificationId(),
-                                                    log_event_store(*story), Promise<Unit>());
+                                                    log_event_store(*story, true), Promise<Unit>());
     }
 
     if (is_changed && story->is_update_sent_) {
@@ -5355,7 +5364,8 @@ void StoryManager::save_active_stories(DialogId owner_dialog_id, const ActiveSto
       G()->td_db()->get_story_db_async()->delete_active_stories(owner_dialog_id, std::move(promise));
     } else {
       G()->td_db()->get_story_db_async()->add_active_stories(owner_dialog_id, active_stories->story_list_id_, order,
-                                                             log_event_store(saved_active_stories), std::move(promise));
+                                                             log_event_store(saved_active_stories, true),
+                                                             std::move(promise));
     }
   }
 }
@@ -5496,7 +5506,8 @@ void StoryManager::set_story_stealth_mode(StoryStealthMode stealth_mode) {
   if (stealth_mode_.is_empty()) {
     G()->td_db()->get_binlog_pmc()->erase(get_story_stealth_mode_key());
   } else {
-    G()->td_db()->get_binlog_pmc()->set(get_story_stealth_mode_key(), log_event_store(stealth_mode_).as_slice().str());
+    G()->td_db()->get_binlog_pmc()->set(get_story_stealth_mode_key(),
+                                        log_event_store(stealth_mode_, false).as_slice().str());
   }
 }
 
@@ -6343,6 +6354,8 @@ void StoryManager::start_live_story(DialogId dialog_id, td_api::object_ptr<td_ap
   if (td_->dialog_manager_->is_group_dialog(dialog_id)) {
     return promise.set_error(400, "Can't start live story in the chat");
   }
+  TRY_STATUS_PROMISE(promise,
+                     td_->group_call_manager_->check_group_call_paid_message_star_count(paid_message_star_count));
   if (dialog_id != td_->dialog_manager_->get_my_dialog_id()) {
     settings = td_api::make_object<td_api::storyPrivacySettingsEveryone>();
   }
@@ -6647,11 +6660,12 @@ void StoryManager::edit_story_cover(DialogId owner_dialog_id, StoryId story_id, 
 Result<telegram_api::object_ptr<telegram_api::InputDocument>> StoryManager::get_story_music_input_document(
     FileId music_file_id) const {
   auto file_view = td_->file_manager_->get_file_view(music_file_id);
-  if (file_view.empty() || file_view.get_type() != FileType::Audio) {
+  if (file_view.empty()) {
     return Status::Error(400, "Invalid audio file identifier specified");
   }
   const auto *main_remote_location = file_view.get_main_remote_location();
-  if (main_remote_location == nullptr || main_remote_location->is_web()) {
+  if (main_remote_location == nullptr || main_remote_location->is_web() ||
+      main_remote_location->file_type_ != FileType::Audio) {
     return Status::Error(400, "Invalid audio file identifier specified");
   }
   return main_remote_location->as_input_document();

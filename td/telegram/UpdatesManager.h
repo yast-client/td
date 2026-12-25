@@ -105,8 +105,6 @@ class UpdatesManager final : public Actor {
 
   size_t get_pending_pts_update_count();
 
-  static bool are_empty_updates(const telegram_api::Updates *updates_ptr);
-
   static FlatHashSet<int64> get_sent_messages_random_ids(const telegram_api::Updates *updates_ptr);
 
   static const telegram_api::Message *get_message_by_random_id(const telegram_api::Updates *updates_ptr,
@@ -507,6 +505,8 @@ class UpdatesManager final : public Actor {
 
   bool is_acceptable_reply_markup(const tl_object_ptr<telegram_api::ReplyMarkup> &reply_markup) const;
 
+  static bool is_community_dialog_peer(const telegram_api::object_ptr<telegram_api::DialogPeer> &dialog_peer);
+
   bool is_acceptable_message_reply_header(
       const telegram_api::object_ptr<telegram_api::MessageReplyHeader> &header) const;
 
@@ -819,6 +819,10 @@ class UpdatesManager final : public Actor {
   void on_update(tl_object_ptr<telegram_api::updateBotProfileWidgetQuery> update, Promise<Unit> &&promise);
 
   void on_update(tl_object_ptr<telegram_api::updateReadFeed> update, Promise<Unit> &&promise);
+
+  void on_update(tl_object_ptr<telegram_api::updateForYouSettings> update, Promise<Unit> &&promise);
+
+  void on_update(tl_object_ptr<telegram_api::updateSimBindState> update, Promise<Unit> &&promise);
 
   // unsupported updates
 

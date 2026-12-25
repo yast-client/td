@@ -101,8 +101,6 @@ class DialogFilter {
 
   bool need_dialog(const Td *td, const DialogFilterDialogInfo &dialog_info) const;
 
-  bool need_news_feed_dialog(const DialogFilterDialogInfo &dialog_info) const;
-
   static vector<DialogFilterId> get_dialog_filter_ids(const vector<unique_ptr<DialogFilter>> &dialog_filters,
                                                       int32 main_dialog_list_position);
 
@@ -111,7 +109,6 @@ class DialogFilter {
 
   static bool are_similar(const DialogFilter &lhs, const DialogFilter &rhs);
 
-  // communities are stored as channels with the same identifier
   static bool is_community_dialog_id(DialogId dialog_id);
 
   static bool are_equivalent(const DialogFilter &lhs, const DialogFilter &rhs);

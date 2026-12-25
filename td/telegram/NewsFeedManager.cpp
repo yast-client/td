@@ -8,6 +8,7 @@
 
 #include "td/telegram/AccessRights.h"
 #include "td/telegram/AuthManager.h"
+#include "td/telegram/ChannelId.h"
 #include "td/telegram/ChatManager.h"
 #include "td/telegram/DialogFilterId.h"
 #include "td/telegram/DialogId.h"
@@ -18,7 +19,10 @@
 #include "td/telegram/MessageFullId.h"
 #include "td/telegram/MessageId.h"
 #include "td/telegram/MessagesManager.h"
+#include "td/telegram/misc.h"
 #include "td/telegram/NewsFeedAction.h"
+#include "td/telegram/NewsFeedSettings.hpp"
+#include "td/telegram/OptionManager.h"
 #include "td/telegram/ServerMessageId.h"
 #include "td/telegram/Td.h"
 #include "td/telegram/TdDb.h"
@@ -41,16 +45,15 @@ namespace td {
 
 class GetFeedQuery final : public Td::ResultHandler {
   Promise<td_api::object_ptr<td_api::messages>> promise_;
-  DialogFilterId dialog_filter_id_;
 
  public:
   explicit GetFeedQuery(Promise<td_api::object_ptr<td_api::messages>> &&promise) : promise_(std::move(promise)) {
   }
 
-  void send(DialogFilterId dialog_filter_id, telegram_api::object_ptr<telegram_api::feedPosition> &&offset_position,
-            bool offset_to_max_read, int32 offset, int32 limit) {
-    dialog_filter_id_ = dialog_filter_id;
-    send_query(G()->net_query_creator().create(telegram_api::feed_getFeed(0, offset_to_max_read, dialog_filter_id.get(),
+  void send(telegram_api::object_ptr<telegram_api::feedSourcesSettings> &&settings,
+            telegram_api::object_ptr<telegram_api::feedPosition> &&offset_position, bool offset_to_max_read,
+            int32 offset, int32 limit) {
+    send_query(G()->net_query_creator().create(telegram_api::feed_getFeed(0, offset_to_max_read, 0, std::move(settings),
                                                                           std::move(offset_position), offset, limit,
                                                                           nullptr, nullptr, 0)));
   }
@@ -64,11 +67,17 @@ class GetFeedQuery final : public Td::ResultHandler {
     auto ptr = result_ptr.move_as_ok();
     LOG(INFO) << "Receive result for GetFeedQuery: " << to_string(ptr);
     switch (ptr->get_id()) {
-      case telegram_api::feed_feedMessagesNotModified::ID:
+      case telegram_api::feed_feedMessagesNotModified::ID: {
+        auto feed_messages = telegram_api::move_object_as<telegram_api::feed_feedMessagesNotModified>(ptr);
+        td_->news_feed_manager_->on_get_news_feed_settings(std::move(feed_messages->settings_));
         return on_error(Status::Error(500, "Receive unexpected response"));
-      case telegram_api::feed_feedMessages::ID:
-        return td_->news_feed_manager_->get_channel_differences_if_needed(
-            dialog_filter_id_, telegram_api::move_object_as<telegram_api::feed_feedMessages>(ptr), std::move(promise_));
+      }
+      case telegram_api::feed_feedMessages::ID: {
+        auto feed_messages = telegram_api::move_object_as<telegram_api::feed_feedMessages>(ptr);
+        td_->news_feed_manager_->on_get_news_feed_settings(std::move(feed_messages->settings_));
+        return td_->news_feed_manager_->get_channel_differences_if_needed(std::move(feed_messages),
+                                                                          std::move(promise_));
+      }
       default:
         UNREACHABLE();
     }
@@ -86,8 +95,8 @@ class ReadFeedQuery final : public Td::ResultHandler {
   explicit ReadFeedQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
   }
 
-  void send(int32 filter_id, telegram_api::object_ptr<telegram_api::feedPosition> &&max_position) {
-    send_query(G()->net_query_creator().create(telegram_api::feed_readFeed(filter_id, std::move(max_position))));
+  void send(telegram_api::object_ptr<telegram_api::feedPosition> &&max_position) {
+    send_query(G()->net_query_creator().create(telegram_api::feed_readFeed(0, std::move(max_position))));
   }
 
   void on_result(BufferSlice packet) final {
@@ -130,6 +139,200 @@ class GetForYouQuery final : public Td::ResultHandler {
   }
 
   void on_error(Status status) final {
+    promise_.set_error(std::move(status));
+  }
+};
+
+class GetFeedSettingsQuery final : public Td::ResultHandler {
+  Promise<Unit> promise_;
+
+ public:
+  explicit GetFeedSettingsQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
+  }
+
+  void send() {
+    send_query(G()->net_query_creator().create(telegram_api::feed_getSettings()));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result_ptr = fetch_result<telegram_api::feed_getSettings>(packet);
+    if (result_ptr.is_error()) {
+      return on_error(result_ptr.move_as_error());
+    }
+
+    auto ptr = result_ptr.move_as_ok();
+    LOG(INFO) << "Receive result for GetFeedSettingsQuery: " << to_string(ptr);
+    td_->news_feed_manager_->on_get_news_feed_settings(std::move(ptr));
+    promise_.set_value(Unit());
+  }
+
+  void on_error(Status status) final {
+    promise_.set_error(std::move(status));
+  }
+};
+
+class SetFeedSelectedTabQuery final : public Td::ResultHandler {
+  Promise<Unit> promise_;
+
+ public:
+  explicit SetFeedSelectedTabQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
+  }
+
+  void send(bool open_added) {
+    send_query(G()->net_query_creator().create(telegram_api::feed_setSelectedTab(open_added)));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result_ptr = fetch_result<telegram_api::feed_setSelectedTab>(packet);
+    if (result_ptr.is_error()) {
+      return on_error(result_ptr.move_as_error());
+    }
+
+    auto ptr = result_ptr.move_as_ok();
+    LOG(INFO) << "Receive result for SetFeedSelectedTabQuery: " << to_string(ptr);
+    td_->news_feed_manager_->on_get_news_feed_settings(std::move(ptr));
+    promise_.set_value(Unit());
+  }
+
+  void on_error(Status status) final {
+    promise_.set_error(std::move(status));
+  }
+};
+
+class SetFeedExpandedViewQuery final : public Td::ResultHandler {
+  Promise<Unit> promise_;
+
+ public:
+  explicit SetFeedExpandedViewQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
+  }
+
+  void send(bool expanded_view) {
+    send_query(G()->net_query_creator().create(telegram_api::feed_setExpandedView(expanded_view)));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result_ptr = fetch_result<telegram_api::feed_setExpandedView>(packet);
+    if (result_ptr.is_error()) {
+      return on_error(result_ptr.move_as_error());
+    }
+
+    auto ptr = result_ptr.move_as_ok();
+    LOG(INFO) << "Receive result for SetFeedExpandedViewQuery: " << to_string(ptr);
+    td_->news_feed_manager_->on_get_news_feed_settings(std::move(ptr));
+    promise_.set_value(Unit());
+  }
+
+  void on_error(Status status) final {
+    promise_.set_error(std::move(status));
+  }
+};
+
+class SetForYouSettingsQuery final : public Td::ResultHandler {
+  Promise<Unit> promise_;
+
+ public:
+  explicit SetForYouSettingsQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
+  }
+
+  void send(const string &language_code, vector<string> &&do_not_translate_language_codes) {
+    send_query(G()->net_query_creator().create(
+        telegram_api::feed_setForYouSettings(telegram_api::feed_setForYouSettings::DO_NOT_TRANSLATE_LANGS_MASK,
+                                             language_code, std::move(do_not_translate_language_codes))));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result_ptr = fetch_result<telegram_api::feed_setForYouSettings>(packet);
+    if (result_ptr.is_error()) {
+      return on_error(result_ptr.move_as_error());
+    }
+
+    auto ptr = result_ptr.move_as_ok();
+    LOG(INFO) << "Receive result for SetForYouSettingsQuery: " << to_string(ptr);
+    td_->news_feed_manager_->on_get_news_feed_settings(std::move(ptr));
+    promise_.set_value(Unit());
+  }
+
+  void on_error(Status status) final {
+    promise_.set_error(std::move(status));
+  }
+};
+
+class GetHiddenChannelsQuery final : public Td::ResultHandler {
+  Promise<td_api::object_ptr<td_api::newsfeedHiddenChats>> promise_;
+
+ public:
+  explicit GetHiddenChannelsQuery(Promise<td_api::object_ptr<td_api::newsfeedHiddenChats>> &&promise)
+      : promise_(std::move(promise)) {
+  }
+
+  void send(const string &query, const string &offset, int32 limit) {
+    send_query(G()->net_query_creator().create(telegram_api::feed_getHiddenChannels(0, query, offset, limit)));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result_ptr = fetch_result<telegram_api::feed_getHiddenChannels>(packet);
+    if (result_ptr.is_error()) {
+      return on_error(result_ptr.move_as_error());
+    }
+
+    auto ptr = result_ptr.move_as_ok();
+    LOG(INFO) << "Receive result for GetHiddenChannelsQuery: " << to_string(ptr);
+    td_->user_manager_->on_get_users(std::move(ptr->users_), "GetHiddenChannelsQuery");
+    td_->chat_manager_->on_get_chats(std::move(ptr->chats_), "GetHiddenChannelsQuery");
+
+    auto total_count = ptr->count_;
+    if (total_count < static_cast<int32>(ptr->items_.size())) {
+      LOG(ERROR) << "Receive " << ptr->items_.size() << " hidden channels with total count " << total_count;
+      total_count = static_cast<int32>(ptr->items_.size());
+    }
+    vector<td_api::object_ptr<td_api::newsfeedHiddenChat>> chats;
+    for (auto &item : ptr->items_) {
+      DialogId dialog_id(item->peer_);
+      if (dialog_id.get_type() != DialogType::Channel) {
+        LOG(ERROR) << "Receive " << to_string(item);
+        total_count--;
+        continue;
+      }
+      td_->dialog_manager_->force_create_dialog(dialog_id, "GetHiddenChannelsQuery", true);
+      chats.push_back(td_api::make_object<td_api::newsfeedHiddenChat>(
+          td_->dialog_manager_->get_chat_id_object(dialog_id, "newsfeedHiddenChat"), item->hidden_at_));
+    }
+    promise_.set_value(
+        td_api::make_object<td_api::newsfeedHiddenChats>(total_count, std::move(chats), std::move(ptr->next_offset_)));
+  }
+
+  void on_error(Status status) final {
+    promise_.set_error(std::move(status));
+  }
+};
+
+class SetChannelHiddenQuery final : public Td::ResultHandler {
+  Promise<Unit> promise_;
+  ChannelId channel_id_;
+
+ public:
+  explicit SetChannelHiddenQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
+  }
+
+  void send(ChannelId channel_id, telegram_api::object_ptr<telegram_api::InputChannel> &&input_channel,
+            bool is_hidden) {
+    channel_id_ = channel_id;
+    send_query(
+        G()->net_query_creator().create(telegram_api::feed_setChannelHidden(std::move(input_channel), is_hidden)));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result_ptr = fetch_result<telegram_api::feed_setChannelHidden>(packet);
+    if (result_ptr.is_error()) {
+      return on_error(result_ptr.move_as_error());
+    }
+
+    LOG(INFO) << "Receive result for SetChannelHiddenQuery: " << result_ptr.ok();
+    promise_.set_value(Unit());
+  }
+
+  void on_error(Status status) final {
+    td_->chat_manager_->on_get_channel_error(channel_id_, status, "SetChannelHiddenQuery");
     promise_.set_error(std::move(status));
   }
 };
@@ -261,15 +464,19 @@ class ReportFeedEventsQuery final : public Td::ResultHandler {
 NewsFeedManager::NewsFeedManager(Td *td, ActorShared<> parent) : td_(td), parent_(std::move(parent)) {
 }
 
-void NewsFeedManager::tear_down() {
-  parent_.reset();
+void NewsFeedManager::start_up() {
+  load_news_feed_settings();
 }
 
-Status NewsFeedManager::check_chat_folder_id(int32 chat_folder_id) {
-  if (chat_folder_id != 0 && !DialogFilterId(chat_folder_id).is_valid()) {
-    return Status::Error(400, "Invalid chat folder identifier specified");
+void NewsFeedManager::on_authorization_success() {
+  if (td_->auth_manager_->is_bot()) {
+    return;
   }
-  return Status::OK();
+  send_closure(G()->td(), &Td::send_update, get_update_newsfeed_settings_object());
+}
+
+void NewsFeedManager::tear_down() {
+  parent_.reset();
 }
 
 Result<NewsFeedManager::ReadState> NewsFeedManager::check_feed_position(
@@ -319,16 +526,10 @@ td_api::object_ptr<td_api::newsfeedPosition> NewsFeedManager::get_news_feed_posi
       position->date_, td_->dialog_manager_->get_chat_id_object(dialog_id, "newsfeedPosition"), message_id.get());
 }
 
-void NewsFeedManager::get_news_feed(int32 chat_folder_id, td_api::object_ptr<td_api::newsfeedPosition> &&from_position,
+void NewsFeedManager::get_news_feed(td_api::object_ptr<td_api::newsfeedPosition> &&from_position,
                                     bool from_read_position, int32 offset, int32 limit,
                                     Promise<td_api::object_ptr<td_api::messages>> &&promise) {
-  TRY_STATUS_PROMISE(promise, check_chat_folder_id(chat_folder_id));
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_GET_NEWS_FEED) {
-    limit = MAX_GET_NEWS_FEED;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_NEWS_FEED, true));
   if (offset > 0) {
     return promise.set_error(400, "Parameter offset must be non-positive");
   }
@@ -345,11 +546,11 @@ void NewsFeedManager::get_news_feed(int32 chat_folder_id, td_api::object_ptr<td_
     offset_position = get_input_feed_position(read_state);
   }
   td_->create_handler<GetFeedQuery>(std::move(promise))
-      ->send(DialogFilterId(chat_folder_id), std::move(offset_position), from_read_position, offset, limit);
+      ->send(nullptr, std::move(offset_position), from_read_position, offset, limit);
 }
 
 void NewsFeedManager::get_channel_differences_if_needed(
-    DialogFilterId dialog_filter_id, telegram_api::object_ptr<telegram_api::feed_feedMessages> &&feed_messages,
+    telegram_api::object_ptr<telegram_api::feed_feedMessages> &&feed_messages,
     Promise<td_api::object_ptr<td_api::messages>> &&promise) {
   td_->user_manager_->on_get_users(std::move(feed_messages->users_), "feed_feedMessages");
   td_->chat_manager_->on_get_chats(std::move(feed_messages->chats_), "feed_feedMessages");
@@ -360,25 +561,21 @@ void NewsFeedManager::get_channel_differences_if_needed(
   }
   td_->messages_manager_->get_channel_differences_if_needed(
       messages,
-      PromiseCreator::lambda([actor_id = actor_id(this), dialog_filter_id, feed_messages = std::move(feed_messages),
+      PromiseCreator::lambda([actor_id = actor_id(this), feed_messages = std::move(feed_messages),
                               promise = std::move(promise)](Result<Unit> &&result) mutable {
         if (result.is_error()) {
           promise.set_error(result.move_as_error());
         } else {
-          send_closure(actor_id, &NewsFeedManager::on_get_feed_messages, dialog_filter_id, std::move(feed_messages),
-                       std::move(promise));
+          send_closure(actor_id, &NewsFeedManager::on_get_feed_messages, std::move(feed_messages), std::move(promise));
         }
       }),
       "get_news_feed");
 }
 
-void NewsFeedManager::read_news_feed(int32 chat_folder_id, td_api::object_ptr<td_api::newsfeedPosition> &&position,
-                                     Promise<Unit> &&promise) {
-  TRY_STATUS_PROMISE(promise, check_chat_folder_id(chat_folder_id));
+void NewsFeedManager::read_news_feed(td_api::object_ptr<td_api::newsfeedPosition> &&position, Promise<Unit> &&promise) {
   TRY_RESULT_PROMISE(promise, new_read_state, check_feed_position(position));
-  DialogFilterId dialog_filter_id(chat_folder_id);
-  on_update_read_state(dialog_filter_id, new_read_state);
-  read_news_feed_on_server(dialog_filter_id, new_read_state, 0, std::move(promise));
+  on_update_read_state(new_read_state);
+  read_news_feed_on_server(new_read_state, 0, std::move(promise));
 }
 
 template <class StorerT>
@@ -397,14 +594,14 @@ void NewsFeedManager::ReadState::parse(ParserT &parser) {
 
 class NewsFeedManager::ReadNewsfeedOnServerLogEvent {
  public:
-  DialogFilterId dialog_filter_id_;
+  int32 chat_folder_id_ = 0;  // must be 0; non-zero identifiers can be stored by older versions
   ReadState read_state_;
 
   template <class StorerT>
   void store(StorerT &storer) const {
     BEGIN_STORE_FLAGS();
     END_STORE_FLAGS();
-    td::store(dialog_filter_id_, storer);
+    td::store(chat_folder_id_, storer);
     td::store(read_state_, storer);
   }
 
@@ -412,26 +609,25 @@ class NewsFeedManager::ReadNewsfeedOnServerLogEvent {
   void parse(ParserT &parser) {
     BEGIN_PARSE_FLAGS();
     END_PARSE_FLAGS();
-    td::parse(dialog_filter_id_, parser);
+    td::parse(chat_folder_id_, parser);
     td::parse(read_state_, parser);
   }
 };
 
-uint64 NewsFeedManager::save_read_news_feed_on_server_log_event(DialogFilterId dialog_filter_id,
-                                                                const ReadState &read_state) {
-  ReadNewsfeedOnServerLogEvent log_event{dialog_filter_id, read_state};
+uint64 NewsFeedManager::save_read_news_feed_on_server_log_event(const ReadState &read_state) {
+  ReadNewsfeedOnServerLogEvent log_event{0, read_state};
   return binlog_add(G()->td_db()->get_binlog(), LogEvent::HandlerType::ReadNewsfeedOnServer,
                     get_log_event_storer(log_event));
 }
 
-void NewsFeedManager::read_news_feed_on_server(DialogFilterId dialog_filter_id, const ReadState &read_state,
-                                               uint64 log_event_id, Promise<Unit> &&promise) {
+void NewsFeedManager::read_news_feed_on_server(const ReadState &read_state, uint64 log_event_id,
+                                               Promise<Unit> &&promise) {
   if (log_event_id == 0 && G()->use_message_database()) {
-    log_event_id = save_read_news_feed_on_server_log_event(dialog_filter_id, read_state);
+    log_event_id = save_read_news_feed_on_server_log_event(read_state);
   }
 
   td_->create_handler<ReadFeedQuery>(get_erase_log_event_promise(log_event_id, std::move(promise)))
-      ->send(dialog_filter_id.get(), get_input_feed_position(read_state));
+      ->send(get_input_feed_position(read_state));
 }
 
 void NewsFeedManager::on_binlog_events(vector<BinlogEvent> &&events) {
@@ -445,7 +641,12 @@ void NewsFeedManager::on_binlog_events(vector<BinlogEvent> &&events) {
         ReadNewsfeedOnServerLogEvent log_event;
         log_event_parse(log_event, event.get_data()).ensure();
 
-        read_news_feed_on_server(log_event.dialog_filter_id_, log_event.read_state_, event.id_, Auto());
+        if (log_event.chat_folder_id_ != 0) {
+          binlog_erase(G()->td_db()->get_binlog(), event.id_);
+          break;
+        }
+
+        read_news_feed_on_server(log_event.read_state_, event.id_, Auto());
         break;
       }
       default:
@@ -456,12 +657,7 @@ void NewsFeedManager::on_binlog_events(vector<BinlogEvent> &&events) {
 
 void NewsFeedManager::get_recommended_news_feed(
     int32 limit, bool refresh, Promise<td_api::object_ptr<td_api::newsfeedRecommendations>> &&promise) {
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_GET_RECOMMENDED_NEWS_FEED) {
-    limit = MAX_GET_RECOMMENDED_NEWS_FEED;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_RECOMMENDED_NEWS_FEED, true));
   td_->create_handler<GetForYouQuery>(std::move(promise))->send(refresh, string(), limit);
 }
 
@@ -470,12 +666,7 @@ void NewsFeedManager::search_recommended_news_feed(
   if (query.empty()) {
     return promise.set_error(400, "Query must be non-empty");
   }
-  if (limit <= 0) {
-    return promise.set_error(400, "Parameter limit must be positive");
-  }
-  if (limit > MAX_GET_RECOMMENDED_NEWS_FEED) {
-    limit = MAX_GET_RECOMMENDED_NEWS_FEED;
-  }
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_RECOMMENDED_NEWS_FEED, true));
   td_->create_handler<GetForYouQuery>(std::move(promise))->send(false, query, limit);
 }
 
@@ -523,6 +714,121 @@ void NewsFeedManager::get_news_feed_interest_categories(
 
 void NewsFeedManager::set_news_feed_interest_categories(vector<int32> &&category_ids, Promise<Unit> &&promise) {
   td_->create_handler<SetInterestCategoriesQuery>(std::move(promise))->send(std::move(category_ids));
+}
+
+void NewsFeedManager::set_news_feed_sources(bool exclude_archived_chats, const vector<int32> &chat_folder_ids,
+                                            Promise<Unit> &&promise) {
+  vector<int32> filter_ids;
+  for (auto chat_folder_id : chat_folder_ids) {
+    if (!DialogFilterId(chat_folder_id).is_valid()) {
+      return promise.set_error(400, "Invalid chat folder identifier specified");
+    }
+    if (!td::contains(filter_ids, chat_folder_id)) {
+      filter_ids.push_back(chat_folder_id);
+    }
+  }
+  auto settings = telegram_api::make_object<telegram_api::feedSourcesSettings>(
+      telegram_api::feedSourcesSettings::FILTER_IDS_MASK, exclude_archived_chats, std::move(filter_ids));
+  auto query_promise = PromiseCreator::lambda(
+      [promise = std::move(promise)](Result<td_api::object_ptr<td_api::messages>> result) mutable {
+        if (result.is_error()) {
+          promise.set_error(result.move_as_error());
+        } else {
+          promise.set_value(Unit());
+        }
+      });
+  td_->create_handler<GetFeedQuery>(std::move(query_promise))->send(std::move(settings), nullptr, false, 0, 1);
+}
+
+void NewsFeedManager::get_news_feed_hidden_chats(const string &query, const string &offset, int32 limit,
+                                                 Promise<td_api::object_ptr<td_api::newsfeedHiddenChats>> &&promise) {
+  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_NEWS_FEED_HIDDEN_CHATS, true));
+  td_->create_handler<GetHiddenChannelsQuery>(std::move(promise))->send(query, offset, limit);
+}
+
+void NewsFeedManager::set_news_feed_chat_is_hidden(DialogId dialog_id, bool is_hidden, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Read,
+                                                                        "set_news_feed_chat_is_hidden"));
+  if (!td_->dialog_manager_->is_broadcast_channel(dialog_id)) {
+    return promise.set_error(400, "The chat must be a channel");
+  }
+  auto channel_id = dialog_id.get_channel_id();
+  auto input_channel = td_->chat_manager_->get_input_channel(channel_id);
+  if (input_channel == nullptr) {
+    return promise.set_error(400, "Chat info not found");
+  }
+  td_->create_handler<SetChannelHiddenQuery>(std::move(promise))->send(channel_id, std::move(input_channel), is_hidden);
+}
+
+void NewsFeedManager::set_news_feed_recommended_tab_selected(bool is_selected, Promise<Unit> &&promise) {
+  td_->create_handler<SetFeedSelectedTabQuery>(std::move(promise))->send(!is_selected);
+}
+
+void NewsFeedManager::set_news_feed_expanded_view(bool use_expanded_view, Promise<Unit> &&promise) {
+  td_->create_handler<SetFeedExpandedViewQuery>(std::move(promise))->send(use_expanded_view);
+}
+
+void NewsFeedManager::set_recommended_news_feed_translation_settings(const string &language_code,
+                                                                     vector<string> &&do_not_translate_language_codes,
+                                                                     Promise<Unit> &&promise) {
+  td_->create_handler<SetForYouSettingsQuery>(std::move(promise))
+      ->send(language_code, std::move(do_not_translate_language_codes));
+}
+
+void NewsFeedManager::reload_news_feed_settings() {
+  if (!td_->option_manager_->get_option_boolean("is_newsfeed_available")) {
+    return;
+  }
+  auto promise = PromiseCreator::lambda([](Result<Unit> result) {
+    if (result.is_error()) {
+      LOG(INFO) << "Failed to reload newsfeed settings: " << result.error();
+    }
+  });
+  td_->create_handler<GetFeedSettingsQuery>(std::move(promise))->send();
+}
+
+void NewsFeedManager::on_get_news_feed_settings(telegram_api::object_ptr<telegram_api::feedSettings> &&settings) {
+  NewsFeedSettings news_feed_settings(std::move(settings));
+  if (news_feed_settings_ == news_feed_settings) {
+    return;
+  }
+  LOG(INFO) << "Receive " << news_feed_settings;
+  news_feed_settings_ = std::move(news_feed_settings);
+  save_news_feed_settings();
+  send_closure(G()->td(), &Td::send_update, get_update_newsfeed_settings_object());
+}
+
+string NewsFeedManager::get_news_feed_settings_database_key() {
+  return "newsfeed_settings";
+}
+
+void NewsFeedManager::load_news_feed_settings() {
+  if (!td_->auth_manager_->is_authorized() || td_->auth_manager_->is_bot()) {
+    return;
+  }
+
+  auto log_event_string = G()->td_db()->get_binlog_pmc()->get(get_news_feed_settings_database_key());
+  if (!log_event_string.empty()) {
+    auto status = log_event_parse(news_feed_settings_, log_event_string);
+    if (status.is_error()) {
+      LOG(ERROR) << "Failed to parse newsfeed settings from binlog: " << status;
+      news_feed_settings_ = NewsFeedSettings();
+    }
+  }
+  send_closure(G()->td(), &Td::send_update, get_update_newsfeed_settings_object());
+}
+
+void NewsFeedManager::save_news_feed_settings() const {
+  G()->td_db()->get_binlog_pmc()->set(get_news_feed_settings_database_key(),
+                                      log_event_store(news_feed_settings_, false).as_slice().str());
+}
+
+td_api::object_ptr<td_api::newsfeedSettings> NewsFeedManager::get_newsfeed_settings_object() const {
+  return news_feed_settings_.get_newsfeed_settings_object();
+}
+
+td_api::object_ptr<td_api::updateNewsfeedSettings> NewsFeedManager::get_update_newsfeed_settings_object() const {
+  return td_api::make_object<td_api::updateNewsfeedSettings>(get_newsfeed_settings_object());
 }
 
 void NewsFeedManager::set_news_feed_message_interest(MessageFullId message_full_id, bool is_interesting,
@@ -627,45 +933,52 @@ void NewsFeedManager::on_update_read_feed(telegram_api::object_ptr<telegram_api:
   if (td_->auth_manager_->is_bot()) {
     return;
   }
-  auto chat_folder_id = update->filter_id_;
-  if (check_chat_folder_id(chat_folder_id).is_error()) {
-    LOG(ERROR) << "Receive " << to_string(update);
+  if (update->filter_id_ != 0) {
+    LOG(INFO) << "Ignore " << to_string(update);
     return;
   }
   if (get_news_feed_position_object(update->max_position_) == nullptr) {
     return;
   }
-  on_update_read_state(DialogFilterId(chat_folder_id), ReadState(update->max_position_));
+  on_update_read_state(ReadState(update->max_position_));
 }
 
-void NewsFeedManager::on_update_read_state(DialogFilterId dialog_filter_id, const ReadState &new_read_state) {
-  auto &read_state = read_states_[dialog_filter_id];
-  if (!read_state.is_before(new_read_state)) {
+void NewsFeedManager::on_update_for_you_settings(
+    telegram_api::object_ptr<telegram_api::updateForYouSettings> &&update) {
+  if (td_->auth_manager_->is_bot()) {
+    return;
+  }
+  on_get_news_feed_settings(std::move(update->settings_));
+}
+
+void NewsFeedManager::on_update_read_state(const ReadState &new_read_state) {
+  if (!read_state_.is_before(new_read_state)) {
     // the new read state is outdated or doesn't change anything
     return;
   }
-  read_state = new_read_state;
-  send_closure(G()->td(), &Td::send_update, get_update_news_feed_read_position_object(dialog_filter_id, read_state));
+  read_state_ = new_read_state;
+  send_closure(G()->td(), &Td::send_update, get_update_news_feed_read_position_object());
 }
 
-td_api::object_ptr<td_api::updateNewsfeedReadPosition> NewsFeedManager::get_update_news_feed_read_position_object(
-    DialogFilterId dialog_filter_id, const ReadState &read_state) const {
-  return td_api::make_object<td_api::updateNewsfeedReadPosition>(
-      dialog_filter_id.get(),
-      td_api::make_object<td_api::newsfeedPosition>(
-          read_state.date_,
-          td_->dialog_manager_->get_chat_id_object(read_state.dialog_id_, "updateNewsfeedReadPosition"),
-          read_state.message_id_.get()));
+td_api::object_ptr<td_api::updateNewsfeedReadPosition> NewsFeedManager::get_update_news_feed_read_position_object()
+    const {
+  return td_api::make_object<td_api::updateNewsfeedReadPosition>(td_api::make_object<td_api::newsfeedPosition>(
+      read_state_.date_, td_->dialog_manager_->get_chat_id_object(read_state_.dialog_id_, "updateNewsfeedReadPosition"),
+      read_state_.message_id_.get()));
 }
 
 void NewsFeedManager::get_current_state(vector<td_api::object_ptr<td_api::Update>> &updates) const {
-  for (const auto &it : read_states_) {
-    updates.push_back(get_update_news_feed_read_position_object(it.first, it.second));
+  if (td_->auth_manager_->is_bot()) {
+    return;
+  }
+
+  updates.push_back(get_update_newsfeed_settings_object());
+  if (read_state_.date_ != 0) {
+    updates.push_back(get_update_news_feed_read_position_object());
   }
 }
 
-void NewsFeedManager::on_get_feed_messages(DialogFilterId dialog_filter_id,
-                                           telegram_api::object_ptr<telegram_api::feed_feedMessages> &&feed_messages,
+void NewsFeedManager::on_get_feed_messages(telegram_api::object_ptr<telegram_api::feed_feedMessages> &&feed_messages,
                                            Promise<td_api::object_ptr<td_api::messages>> &&promise) {
   TRY_STATUS_PROMISE(promise, G()->close_status());
 
@@ -678,7 +991,7 @@ void NewsFeedManager::on_get_feed_messages(DialogFilterId dialog_filter_id,
     }
   }
   if (get_news_feed_position_object(feed_messages->read_max_position_) != nullptr) {
-    on_update_read_state(dialog_filter_id, ReadState(feed_messages->read_max_position_));
+    on_update_read_state(ReadState(feed_messages->read_max_position_));
   }
   promise.set_value(td_->messages_manager_->get_messages_object(-1, message_full_ids, true, "on_get_feed_messages"));
 }

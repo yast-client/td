@@ -6,6 +6,7 @@
 //
 #pragma once
 
+#include "td/telegram/ChannelId.h"
 #include "td/telegram/CommunityId.h"
 #include "td/telegram/DialogId.h"
 #include "td/telegram/DialogNotificationSettings.h"
@@ -27,6 +28,7 @@
 #include "td/utils/FlatHashMap.h"
 #include "td/utils/FlatHashSet.h"
 #include "td/utils/Promise.h"
+#include "td/utils/Time.h"
 #include "td/utils/WaitFreeHashMap.h"
 
 namespace td {
@@ -44,6 +46,9 @@ class CommunityManager final : public Actor {
   CommunityManager &operator=(CommunityManager &&) = delete;
   ~CommunityManager() final;
 
+  // communities are stored as channels with the same identifier
+  static bool is_community_channel_id(ChannelId channel_id);
+
   bool have_community(CommunityId community_id) const;
 
   bool have_community_force(CommunityId community_id, const char *source);
@@ -60,7 +65,9 @@ class CommunityManager final : public Actor {
 
   void reload_community_full(CommunityId community_id, Promise<Unit> &&promise, const char *source);
 
-  void on_get_community_full(telegram_api::object_ptr<telegram_api::communityFull> &&community);
+  void on_get_community_full(CommunityId community_id,
+                             telegram_api::object_ptr<telegram_api::communityFull> &&community,
+                             Promise<Unit> &&promise);
 
   void on_update_community_notify_settings(
       CommunityId community_id, telegram_api::object_ptr<telegram_api::peerNotifySettings> &&peer_notify_settings,
@@ -151,6 +158,8 @@ class CommunityManager final : public Actor {
 
   static constexpr int32 MAX_GET_COMMUNITY_BANNED_PARTICIPANTS = 200;  // server-side limit
 
+  static constexpr int32 COMMUNITY_FULL_EXPIRE_TIME = 60;
+
   struct Community {
     int64 access_hash = 0;
     string title;
@@ -234,6 +243,12 @@ class CommunityManager final : public Actor {
     bool is_being_updated = false;
     bool need_save_to_database = true;
     bool is_changed = true;
+
+    double expires_at = 0.0;
+
+    bool is_expired() const {
+      return expires_at < Time::now();
+    }
 
     template <class StorerT>
     void store(StorerT &storer) const;
@@ -346,7 +361,7 @@ class CommunityManager final : public Actor {
 
   td_api::object_ptr<td_api::updateCommunity> get_update_unknown_community_object(CommunityId community_id) const;
 
-  td_api::object_ptr<td_api::community> get_community_object(CommunityId Community_id, const Community *c) const;
+  td_api::object_ptr<td_api::community> get_community_object(CommunityId community_id, const Community *c) const;
 
   td_api::object_ptr<td_api::communityFullInfo> get_community_full_info_object(
       CommunityId community_id, const CommunityFull *community_full) const;

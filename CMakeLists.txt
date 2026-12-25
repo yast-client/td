@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
 
-project(TDLib VERSION 1.8.72 LANGUAGES CXX C)
+project(TDLib VERSION 1.8.73 LANGUAGES CXX C)
 
 if (NOT DEFINED CMAKE_MODULE_PATH)
   set(CMAKE_MODULE_PATH "")
@@ -509,6 +509,7 @@ set(TDLIB_SOURCE_PART1
   td/telegram/LanguagePackManager.cpp
   td/telegram/LinkManager.cpp
   td/telegram/Location.cpp
+  td/telegram/logevent/LogEvent.cpp
   td/telegram/logevent/LogEventHelper.cpp
   td/telegram/Logging.cpp
   td/telegram/MediaArea.cpp
@@ -572,6 +573,7 @@ set(TDLIB_SOURCE_PART2
   td/telegram/NewPasswordState.cpp
   td/telegram/NewsFeedAction.cpp
   td/telegram/NewsFeedManager.cpp
+  td/telegram/NewsFeedSettings.cpp
   td/telegram/NotificationGroupInfo.cpp
   td/telegram/NotificationGroupType.cpp
   td/telegram/NotificationManager.cpp
@@ -641,6 +643,8 @@ set(TDLIB_SOURCE_PART2
   td/telegram/SentEmailCode.cpp
   td/telegram/SequenceDispatcher.cpp
   td/telegram/SharedDialog.cpp
+  td/telegram/SimBindingManager.cpp
+  td/telegram/SimBindingState.cpp
   td/telegram/SpecialStickerSetType.cpp
   td/telegram/SponsoredMessageManager.cpp
   td/telegram/StarAmount.cpp
@@ -1006,6 +1010,7 @@ set(TDLIB_SOURCE_PART2
   td/telegram/NewPasswordState.h
   td/telegram/NewsFeedAction.h
   td/telegram/NewsFeedManager.h
+  td/telegram/NewsFeedSettings.h
   td/telegram/Notification.h
   td/telegram/NotificationGroupFromDatabase.h
   td/telegram/NotificationGroupId.h
@@ -1098,6 +1103,8 @@ set(TDLIB_SOURCE_PART2
   td/telegram/ServerMessageId.h
   td/telegram/SetWithPosition.h
   td/telegram/SharedDialog.h
+  td/telegram/SimBindingManager.h
+  td/telegram/SimBindingState.h
   td/telegram/SpecialStickerSetType.h
   td/telegram/SponsoredMessageManager.h
   td/telegram/StarAmount.h
@@ -1268,6 +1275,7 @@ set(TDLIB_SOURCE_PART2
   td/telegram/MessageReplyInfo.hpp
   td/telegram/MessageTopic.hpp
   td/telegram/MinChannel.hpp
+  td/telegram/NewsFeedSettings.hpp
   td/telegram/NotificationGroupInfo.hpp
   td/telegram/OrderInfo.hpp
   td/telegram/PaidReactionType.hpp
@@ -1298,6 +1306,7 @@ set(TDLIB_SOURCE_PART2
   td/telegram/SecureValue.hpp
   td/telegram/SendCodeHelper.hpp
   td/telegram/SharedDialog.hpp
+  td/telegram/SimBindingState.hpp
   td/telegram/StarAmount.hpp
   td/telegram/StarGift.hpp
   td/telegram/StarGiftAttribute.hpp

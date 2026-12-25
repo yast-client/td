@@ -63,7 +63,7 @@ class StarGiftManager final : public Actor {
                                     telegram_api::object_ptr<telegram_api::StarGiftAuctionState> &&state);
 
   void on_update_gift_auction_user_state(int64 gift_id,
-                                         telegram_api::object_ptr<telegram_api::starGiftAuctionUserState> &&user_state);
+                                         telegram_api::object_ptr<telegram_api::starGiftAuctionUserState> &&state);
 
   void get_gift_auction_acquired_gifts(int64 gift_id,
                                        Promise<td_api::object_ptr<td_api::giftAuctionAcquiredGifts>> &&promise);
@@ -209,6 +209,8 @@ class StarGiftManager final : public Actor {
 
   void unregister_gift(MessageFullId message_full_id, const char *source);
 
+  void get_current_state(vector<td_api::object_ptr<td_api::Update>> &updates) const;
+
  private:
   struct AuctionInfo {
     StarGift gift_;
@@ -244,6 +246,9 @@ class StarGiftManager final : public Actor {
 
   void on_dialog_gift_transferred(DialogId from_dialog_id, DialogId to_dialog_id, Promise<Unit> &&promise);
 
+  void on_gift_crafted(int32 used_gift_count, td_api::object_ptr<td_api::CraftGiftResult> &&result,
+                       Promise<td_api::object_ptr<td_api::CraftGiftResult>> &&promise);
+
   static td_api::object_ptr<td_api::tonWalletMessage> get_ton_wallet_message_object(
       telegram_api::object_ptr<telegram_api::payments_starGiftOnchainOfferTxMessage> &&message);
 
@@ -254,7 +259,8 @@ class StarGiftManager final : public Actor {
   void reload_gift_auction_state(telegram_api::object_ptr<telegram_api::InputStarGiftAuction> &&input_auction,
                                  int32 version, Promise<td_api::object_ptr<td_api::giftAuctionState>> &&promise);
 
-  void on_get_auction_state(Result<telegram_api::object_ptr<telegram_api::payments_starGiftAuctionState>> r_state,
+  void on_get_auction_state(bool is_gift_id_known, int64 expected_gift_id,
+                            Result<telegram_api::object_ptr<telegram_api::payments_starGiftAuctionState>> r_state,
                             Promise<td_api::object_ptr<td_api::giftAuctionState>> &&promise);
 
   void schedule_active_gift_auctions_reload();
@@ -269,6 +275,8 @@ class StarGiftManager final : public Actor {
   td_api::object_ptr<td_api::giftAuctionState> get_gift_auction_state_object(const AuctionInfo &info) const;
 
   void send_update_gift_auction_state(const AuctionInfo &info);
+
+  td_api::object_ptr<td_api::updateActiveGiftAuctions> get_update_active_gift_auctions_object() const;
 
   void send_update_active_gift_auctions();
 

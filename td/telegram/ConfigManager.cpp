@@ -1107,7 +1107,7 @@ void ConfigManager::on_result(NetQueryPtr net_query) {
       app_config_.hash_ = app_config->hash_;
       app_config_.config_ = std::move(app_config->config_);
       CHECK(app_config_.config_ != nullptr);
-      G()->td_db()->get_binlog_pmc()->set("app_config", log_event_store(app_config_).as_slice().str());
+      G()->td_db()->get_binlog_pmc()->set("app_config", log_event_store(app_config_, false).as_slice().str());
     }
     G()->get_option_manager()->update_premium_options();
     for (auto &promise : promises) {
@@ -1144,7 +1144,7 @@ void ConfigManager::save_dc_options_update(const DcOptions &dc_options) {
     G()->td_db()->get_binlog_pmc()->erase("dc_options_update");
     return;
   }
-  G()->td_db()->get_binlog_pmc()->set("dc_options_update", log_event_store(dc_options).as_slice().str());
+  G()->td_db()->get_binlog_pmc()->set("dc_options_update", log_event_store(dc_options, false).as_slice().str());
 }
 
 DcOptions ConfigManager::load_dc_options_update() {
@@ -1362,6 +1362,7 @@ void ConfigManager::process_app_config(tl_object_ptr<telegram_api::JSONValue> &c
   bool select_gift_resale_star_filter_by_default = true;
   bool show_gift_resale_gram_filter = true;
   bool select_gift_resale_gram_filter_by_default = true;
+  bool need_report_sim_binding_diagnostics = false;
 
   // {"stories_all_hidden", "archive_all_stories"}
   static const FlatHashMap<Slice, Slice, SliceHash> bool_keys = {
@@ -2067,6 +2068,7 @@ void ConfigManager::process_app_config(tl_object_ptr<telegram_api::JSONValue> &c
               }
             } else {
               LOG(ERROR) << "Receive unexpected probability row";
+              gift_craft_probabilities.clear();
               break;
             }
           }
@@ -2081,6 +2083,10 @@ void ConfigManager::process_app_config(tl_object_ptr<telegram_api::JSONValue> &c
       }
       if (key == "wallet_gasless_daily_transfers") {
         wallet_gasless_daily_transfers = get_json_value_int(std::move(key_value->value_), key);
+        continue;
+      }
+      if (key == "sim_bind_diagnostics") {
+        need_report_sim_binding_diagnostics = get_json_value_bool(std::move(key_value->value_), key);
         continue;
       }
       if (key == "bot_allowed_suffixes") {
@@ -2212,6 +2218,7 @@ void ConfigManager::process_app_config(tl_object_ptr<telegram_api::JSONValue> &c
   options.set_option_boolean("select_gift_resale_star_filter_by_default", select_gift_resale_star_filter_by_default);
   options.set_option_boolean("show_gift_resale_gram_filter", show_gift_resale_gram_filter);
   options.set_option_boolean("select_gift_resale_gram_filter_by_default", select_gift_resale_gram_filter_by_default);
+  options.set_option_boolean("need_report_sim_binding_diagnostics", need_report_sim_binding_diagnostics);
 
   if (!is_premium_available) {
     premium_bot_username.clear();  // just in case
