@@ -19,49 +19,54 @@ jobs:
     - uses: actions/checkout@v6
       with:
         submodules: 'true'
-
-    - name: Clone build action
-      uses: actions/checkout@v6
+    
+    - name: Configure cache
+      uses: actions/cache@v4
       with:
-        repository: coderus/github-sfos-build
-        ref: master
-        path: .github/actions/sfos-build
+        path: ccache
+        key: sfos-tdlib-${{ matrix.release }}-${{ matrix.arch }}-${{ github.sha }}
+        restore-keys: |
+          sfos-tdlib-${{ matrix.release }}-${{ matrix.arch }}-
 
-    # Save build results to RPMS folder for compatibility with other sfos-build scripts (even though they aren't RPM files)
-    - name: Modify docker script
+    - name: Build
       run: |
-        cat <<EOF > .github/actions/sfos-build/docker.sh
-        set -ex
+        mkdir -p output ccache
+        chmod -R 777 "$GITHUB_WORKSPACE"
 
-        mkdir -p td
-        cd td
-        cp -r /workspace/. .
-        mkdir -p tdlib build
-        cd build
+        docker run --rm --privileged \
+          -v "$GITHUB_WORKSPACE:/home/mersdk/workspace" \
+          -e RELEASE="${{ matrix.release }}" \
+          -e ARCH="${{ matrix.arch }}" \
+          coderus/sailfishos-platform-sdk:${{ matrix.release }} \
+          bash -exc '
+            TARGET="SailfishOS-${RELEASE}-${ARCH}"
 
-        mb2 -t SailfishOS-\${INPUT_RELEASE}-\${INPUT_ARCH} build-init
-        mb2 -t SailfishOS-\${INPUT_RELEASE}-\${INPUT_ARCH} build-shell --maintain zypper install -y cmake ninja ccache pkgconfig\(openssl\) gperf
-        mb2 -t SailfishOS-\${INPUT_RELEASE}-\${INPUT_ARCH} build-shell cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=../tdlib -DTD_ENABLE_LTO=ON ..
-        mb2 -t SailfishOS-\${INPUT_RELEASE}-\${INPUT_ARCH} build-shell cmake --build . --target install
-        mb2 -t SailfishOS-\${INPUT_RELEASE}-\${INPUT_ARCH} build-shell strip ../tdlib/lib/libtdjson.so.*
+            mkdir -p tdlib build
+            cd build
+            mb2 -t "$TARGET" build-init
+            mb2 -t "$TARGET" build-shell --maintain zypper install -y cmake ninja ccache pkgconfig\(openssl\) gperf
+            mb2 -t "$TARGET" build-shell bash -exc "
+              export CCACHE_DIR=/home/mersdk/workspace/ccache
+              export CCACHE_BASEDIR=/home/mersdk
+              export CCACHE_NOHASHDIR=1
+              export CCACHE_MAXSIZE=1.2G
 
-        mkdir -p /workspace/RPMS/\${INPUT_ARCH}/lib /workspace/RPMS/include
-        cp -r ../tdlib/lib/libtdjson.so.* /workspace/RPMS/\${INPUT_ARCH}/lib/
-        cp -r ../tdlib/include/. /workspace/RPMS/include/
-        EOF
-      shell: bash
+              cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/home/mersdk/tdlib -DTD_ENABLE_LTO=ON /home/mersdk/workspace
+              cmake --build . --target install
+              strip /home/mersdk/tdlib/lib/libtdjson.so.*
+            "
 
-    - name: Build ${{ matrix.arch }} on ${{ matrix.release }}
-      uses: ./.github/actions/sfos-build
-      with:
-        release: ${{ matrix.release }}
-        arch: ${{ matrix.arch }}
+            cd ..
+            mkdir -p workspace/output/$ARCH/lib workspace/output/include
+            cp -r tdlib/lib/libtdjson.so.* workspace/output/$ARCH/lib/
+            cp -r tdlib/include/. workspace/output/include/
+          '
 
     - name: Upload artifact
       uses: actions/upload-artifact@v7
       with:
         name: build-${{ matrix.arch }}-SailfishOS-${{ matrix.release }}
-        path: RPMS/
+        path: output/
 
   release:
     name: Release
@@ -75,11 +80,6 @@ jobs:
       matrix:
         release: [{build: 5.0.0.43, variant: 1}, {build: 5.1.0.11, variant: 2}]
     steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-      with:
-        submodules: 'recursive'
-
     - name: Download artifacts
       uses: actions/download-artifact@v4
       with:
@@ -101,4 +101,5 @@ jobs:
         gh release create "$tag_name" --title "$release_title" 2>/dev/null || true
         gh release upload "$tag_name" "$FILE_NAME"
       env:
+        GH_REPO: ${{ github.repository }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
