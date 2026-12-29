@@ -54,6 +54,7 @@ jobs:
               cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/home/mersdk/tdlib -DTD_ENABLE_LTO=ON /home/mersdk/workspace
               cmake --build . --target install
               strip /home/mersdk/tdlib/lib/libtdjson.so.*
+              ccache -s # Show stats
             "
 
             cd ..
