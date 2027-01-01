@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1353,8 +1353,10 @@ void InlineQueriesManager::send_inline_query(UserId bot_user_id, DialogId dialog
   query_hash = query_hash * 2023654985u + static_cast<uint64>(peer_type);
   query_hash = query_hash * 2023654985u + Hash<string>()(offset);
   if (bot_data.need_location && !user_location.empty()) {
-    query_hash = query_hash * 2023654985u + static_cast<uint64>(user_location.get_latitude() * 1e4);
-    query_hash = query_hash * 2023654985u + static_cast<uint64>(user_location.get_longitude() * 1e4);
+    auto latitude = static_cast<int64>(user_location.get_latitude() * 1e4);
+    auto longitude = static_cast<int64>(user_location.get_longitude() * 1e4);
+    query_hash = query_hash * 2023654985u + static_cast<uint64>(latitude);
+    query_hash = query_hash * 2023654985u + static_cast<uint64>(longitude);
   }
   query_hash &= 0x7FFFFFFFFFFFFFFF;
   if (query_hash == 0) {
@@ -1388,6 +1390,9 @@ void InlineQueriesManager::send_inline_query(UserId bot_user_id, DialogId dialog
 }
 
 void InlineQueriesManager::loop() {
+  if (G()->close_flag()) {
+    return;
+  }
   if (pending_inline_query_ == nullptr) {
     return;
   }
@@ -1396,7 +1401,11 @@ void InlineQueriesManager::loop() {
   if (now >= next_inline_query_time_) {
     LOG(INFO) << "Send inline query " << pending_inline_query_->query_hash;
     auto r_bot_input_user = td_->user_manager_->get_input_user(pending_inline_query_->bot_user_id);
-    if (r_bot_input_user.is_ok()) {
+    if (r_bot_input_user.is_error()) {
+      on_get_inline_query_results(pending_inline_query_->dialog_id, pending_inline_query_->bot_user_id,
+                                  pending_inline_query_->query_hash, nullptr, Auto());
+      pending_inline_query_->promise.set_error(r_bot_input_user.move_as_error());
+    } else {
       if (!sent_query_.empty()) {
         LOG(INFO) << "Cancel inline query request";
         cancel_query(sent_query_);

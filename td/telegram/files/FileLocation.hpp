@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -148,6 +148,9 @@ void WebRemoteFileLocation::parse(ParserT &parser) {
   using td::parse;
   parse(url_, parser);
   parse(access_hash_, parser);
+  if (url_.empty()) {
+    parser.set_error("Invalid URL in WebRemoteFileLocation");
+  }
 }
 
 template <class StorerT>

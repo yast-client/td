@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -521,9 +521,13 @@ bool MessageReactions::are_empty() const {
 }
 
 unique_ptr<MessageReactions> MessageReactions::get_message_reactions(
-    Td *td, telegram_api::object_ptr<telegram_api::messageReactions> &&reactions, bool is_bot) {
+    Td *td, DialogId dialog_id, telegram_api::object_ptr<telegram_api::messageReactions> &&reactions, bool is_bot) {
   if (reactions == nullptr || is_bot) {
     return nullptr;
+  }
+  if (reactions->reactions_as_tags_ && dialog_id != td->dialog_manager_->get_my_dialog_id()) {
+    LOG(ERROR) << "Receive reactions as tags in " << dialog_id;
+    reactions->reactions_as_tags_ = false;
   }
 
   auto result = make_unique<MessageReactions>();
@@ -534,14 +538,14 @@ unique_ptr<MessageReactions> MessageReactions::get_message_reactions(
   DialogId my_dialog_id;
   for (auto &peer_reaction : reactions->recent_reactions_) {
     if (peer_reaction->my_) {
-      DialogId dialog_id(peer_reaction->peer_id_);
-      if (!dialog_id.is_valid()) {
+      DialogId chooser_dialog_id(peer_reaction->peer_id_);
+      if (!chooser_dialog_id.is_valid()) {
         continue;
       }
-      if (my_dialog_id.is_valid() && dialog_id != my_dialog_id) {
-        LOG(ERROR) << "Receive my reactions with " << dialog_id << " and " << my_dialog_id;
+      if (my_dialog_id.is_valid() && chooser_dialog_id != my_dialog_id) {
+        LOG(ERROR) << "Receive my reactions with " << chooser_dialog_id << " and " << my_dialog_id;
       }
-      my_dialog_id = dialog_id;
+      my_dialog_id = chooser_dialog_id;
     }
   }
 
@@ -567,21 +571,21 @@ unique_ptr<MessageReactions> MessageReactions::get_message_reactions(
     for (auto &peer_reaction : reactions->recent_reactions_) {
       auto peer_reaction_type = ReactionType(peer_reaction->reaction_);
       if (peer_reaction_type == reaction_type) {
-        DialogId dialog_id(peer_reaction->peer_id_);
-        if (!recent_choosers.insert(dialog_id).second) {
-          LOG(ERROR) << "Receive duplicate " << dialog_id << " as a recent chooser for " << reaction_type;
+        DialogId chooser_dialog_id(peer_reaction->peer_id_);
+        if (!recent_choosers.insert(chooser_dialog_id).second) {
+          LOG(ERROR) << "Receive duplicate " << chooser_dialog_id << " as a recent chooser for " << reaction_type;
           continue;
         }
-        if (!check_min_message_sender(td, dialog_id, recent_chooser_min_channels)) {
+        if (!check_min_message_sender(td, chooser_dialog_id, recent_chooser_min_channels)) {
           continue;
         }
 
-        recent_chooser_dialog_ids.push_back(dialog_id);
-        if (dialog_id == my_dialog_id) {
-          my_recent_chooser_dialog_id = dialog_id;
+        recent_chooser_dialog_ids.push_back(chooser_dialog_id);
+        if (chooser_dialog_id == my_dialog_id) {
+          my_recent_chooser_dialog_id = chooser_dialog_id;
         }
         if (peer_reaction->unread_) {
-          result->unread_reactions_.emplace_back(std::move(peer_reaction_type), dialog_id, peer_reaction->big_);
+          result->unread_reactions_.emplace_back(std::move(peer_reaction_type), chooser_dialog_id, peer_reaction->big_);
         }
         if (recent_chooser_dialog_ids.size() == MessageReaction::MAX_RECENT_CHOOSERS) {
           break;
@@ -818,7 +822,10 @@ bool MessageReactions::do_remove_my_reaction(const ReactionType &reaction_type) 
 
 void MessageReactions::add_my_paid_reaction(Td *td, int32 star_count,
                                             const td_api::object_ptr<td_api::PaidReactionType> &type) {
-  if (pending_paid_reactions_ > 1000000000 || star_count > 1000000000) {
+  static constexpr int32 MAX_PAID_REACTIONS = 1000000000;
+  auto *paid_reaction = get_reaction(ReactionType::paid());
+  if (star_count > MAX_PAID_REACTIONS - pending_paid_reactions_ ||
+      (paid_reaction != nullptr && paid_reaction->get_choose_count() > MessageReaction::MAX_CHOOSE_COUNT)) {
     LOG(ERROR) << "Pending paid reactions overflown";
     return;
   }
@@ -1148,6 +1155,9 @@ void set_message_reactions(Td *td, MessageFullId message_full_id, vector<Reactio
                            Promise<Unit> &&promise) {
   if (!td->messages_manager_->have_message_force(message_full_id, "set_message_reactions")) {
     return promise.set_error(400, "Message not found");
+  }
+  if (!message_full_id.get_message_id().is_server()) {
+    return promise.set_error(400, "Message can't have reactions");
   }
   for (const auto &reaction_type : reaction_types) {
     if (reaction_type.is_empty() || reaction_type.is_paid_reaction()) {

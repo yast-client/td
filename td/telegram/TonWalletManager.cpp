@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1842,6 +1842,7 @@ Result<string> TonWalletManager::decrypt_secret_phrase_part(Slice data, tde2e_ap
 void TonWalletManager::on_get_ton_wallet_secret_phrase_part(
     Result<telegram_api::object_ptr<telegram_api::wallet_encryptedSecretPhrasePart>> r_part, uint64 query_id,
     tde2e_api::PrivateKeyId private_key_id) {
+  G()->ignore_result_if_closing(r_part);
   // the temporary private key is used only for the part
   SCOPE_EXIT {
     tde2e_api::key_destroy(private_key_id);
@@ -2077,6 +2078,7 @@ void TonWalletManager::do_replace_ton_wallet_with_proof(
 }
 
 void TonWalletManager::on_get_wallet_state(Result<Unit> &&result) {
+  G()->ignore_result_if_closing(result);
   auto promises = std::move(get_wallet_state_queries_);
   CHECK(!promises.empty());
   get_wallet_state_queries_.clear();
@@ -2187,8 +2189,9 @@ void TonWalletManager::get_nfts(const string &offset, int32 limit,
 
 void TonWalletManager::get_ton_wallet_card_background_gift_collection_names(
     Promise<td_api::object_ptr<td_api::upgradedGiftCollectionNames>> &&promise) {
-  promise.set_value(td_api::make_object<td_api::upgradedGiftCollectionNames>(
-      full_split(G()->get_option_string("ton_wallet_card_background_gifts"), '\xFF')));
+  auto gift_names = G()->get_option_string("ton_wallet_card_background_gifts");
+  auto delimiter = gift_names.find('\xFF') != string::npos ? '\xFF' : '\x01';
+  promise.set_value(td_api::make_object<td_api::upgradedGiftCollectionNames>(full_split(gift_names, delimiter)));
 }
 
 void TonWalletManager::get_ton_wallet_staking_info(
@@ -2450,6 +2453,7 @@ void TonWalletManager::load_backup_holder_dcs(Promise<Unit> &&promise) {
 
 void TonWalletManager::on_get_backup_holder_dcs(
     Result<vector<telegram_api::object_ptr<telegram_api::wallet_holderDc>>> r_dcs) {
+  G()->ignore_result_if_closing(r_dcs);
   auto promises = std::move(get_backup_holder_dcs_queries_);
   CHECK(!promises.empty());
   get_backup_holder_dcs_queries_.clear();

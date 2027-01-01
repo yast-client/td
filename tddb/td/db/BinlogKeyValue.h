@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -135,6 +135,12 @@ class BinlogKeyValue final : public KeyValueSyncInterface {
   }
 
   SeqNo set(string key, string value) final {
+    if (Event{key, value}.size() > BinlogEvent::MAX_DATA_SIZE) {
+      LOG(WARNING) << "Don't save value of key " << key << " of size " << value.size();
+      // the previously saved value is outdated and must not be loaded after restart
+      return erase(key);
+    }
+
     auto lock = rw_mutex_.lock_write();
     CHECK(!key.empty());
     auto &it = map_[key];

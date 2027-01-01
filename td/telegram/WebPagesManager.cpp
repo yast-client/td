@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1484,6 +1484,7 @@ void WebPagesManager::fetch_web_page_by_url(const string &url, Promise<WebPageId
 }
 
 void WebPagesManager::load_web_page_by_url(string url, bool only_local, Promise<WebPageId> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   CHECK(!url.empty());
   if (!G()->use_message_database()) {
     return reload_web_page_by_url(url, only_local, std::move(promise));
@@ -2042,11 +2043,8 @@ td_api::object_ptr<td_api::LinkPreviewType> WebPagesManager::get_link_preview_ty
   return td_api::make_object<td_api::linkPreviewTypeUnsupported>();
 }
 
-td_api::object_ptr<td_api::linkPreview> WebPagesManager::get_link_preview_object(WebPageId web_page_id,
-                                                                                 bool force_small_media,
-                                                                                 bool force_large_media,
-                                                                                 bool skip_confirmation,
-                                                                                 bool invert_media) const {
+td_api::object_ptr<td_api::linkPreview> WebPagesManager::get_link_preview_object(
+    WebPageId web_page_id, bool force_small_media, bool force_large_media, bool skip_confirmation, bool invert_media) {
   if (!web_page_id.is_valid()) {
     return nullptr;
   }
@@ -2178,7 +2176,7 @@ td_api::object_ptr<td_api::linkPreview> WebPagesManager::get_link_preview_object
   auto link_preview_type = get_link_preview_type_object(web_page, need_reload);
   if (need_reload && !web_page->was_reloaded_) {
     web_page->was_reloaded_ = true;
-    td_->create_handler<GetWebPageQuery>(Promise<WebPageId>())->send(WebPageId(), web_page->url_, 0);
+    reload_web_page_by_url(web_page->url_, false, Auto());
   }
   bool show_media_above_description = false;
   if (show_large_media) {
@@ -2350,6 +2348,9 @@ void WebPagesManager::on_web_page_changed(WebPageId web_page_id, bool have_web_p
 }
 
 void WebPagesManager::on_story_changed(StoryFullId story_full_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   auto story_it = story_web_pages_.find(story_full_id);
   if (story_it == story_web_pages_.end()) {
     return;

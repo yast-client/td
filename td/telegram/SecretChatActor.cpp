@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -19,6 +19,7 @@
 #include "td/mtproto/Transport.h"
 #include "td/mtproto/utils.h"
 
+#include "td/db/binlog/BinlogEvent.h"
 #include "td/db/binlog/BinlogHelper.h"
 #include "td/db/binlog/BinlogInterface.h"
 
@@ -301,6 +302,9 @@ void SecretChatActor::send_message_impl(tl_object_ptr<secret_api::DecryptedMessa
   } else {
     binlog_event->is_rewritable = true;
   }
+  if (create_storer(*binlog_event).size() > BinlogEvent::MAX_DATA_SIZE) {
+    return promise.set_error(400, "Message is too long");
+  }
 
   do_outbound_message_impl(std::move(binlog_event), std::move(promise));
 }
@@ -456,6 +460,11 @@ void SecretChatActor::binlog_replay_finish() {
     return stop();
   }
   on_his_in_seq_no_updated();
+  if (seq_no_state_.resend_end_seq_no >= seq_no_state_.my_in_seq_no &&
+      pending_inbound_messages_.count(seq_no_state_.resend_end_seq_no + 1) == 0) {
+    // the message received after the gap was lost, because secret chats were disabled; request the whole gap again
+    seq_no_state_.resend_end_seq_no = seq_no_state_.my_in_seq_no - 1;
+  }
   LOG(INFO) << "Binlog replay is finished with SeqNoState " << seq_no_state_;
   LOG(INFO) << "Binlog replay is finished with PfsState " << pfs_state_;
   binlog_replay_finish_flag_ = true;
@@ -737,8 +746,12 @@ void SecretChatActor::do_close_chat_impl(bool delete_history, bool is_already_di
   close_flag_ = true;
 
   std::vector<log_event::LogEvent::Id> to_delete;
-  outbound_message_states_.for_each(
-      [&](auto state_id, auto &state) { to_delete.push_back(state.message->log_event_id()); });
+  outbound_message_states_.for_each([&](auto state_id, auto &state) {
+    to_delete.push_back(state.message->log_event_id());
+    if (state.is_result_expected && !state.send_result_) {
+      context_->on_send_message_error(state.message->random_id, Status::Error(400, "Chat is closed"), Promise<>());
+    }
+  });
   inbound_message_states_.for_each([&](auto state_id, auto &state) { to_delete.push_back(state.log_event_id); });
   for (auto &it : pending_inbound_messages_) {
     to_delete.push_back(it.second->log_event_id());
@@ -801,7 +814,7 @@ void SecretChatActor::do_close_chat_impl(bool delete_history, bool is_already_di
 void SecretChatActor::on_closed(uint64 log_event_id, Promise<Unit> &&promise) {
   CHECK(close_flag_);
   if (context_->close_flag()) {
-    return;
+    return promise.set_error(500, "Request aborted");
   }
 
   LOG(INFO) << "Finish closing";
@@ -1090,6 +1103,8 @@ void SecretChatActor::do_outbound_message_impl(unique_ptr<log_event::OutboundSec
   LOG(INFO) << tag("state_id", state_id);
   CHECK(state);
   state->message = std::move(binlog_event);
+  // results of messages from binlog are expected only after the messages are sent again
+  state->is_result_expected = binlog_replay_finish_flag_ && state->message->is_external;
 
   // OutboundSecretMessage
   //
@@ -1833,6 +1848,8 @@ void SecretChatActor::on_outbound_outer_send_message_promise(uint64 state_id, Pr
   } else if (state->message->is_sent) {
     context_->on_send_message_error(state->message->random_id, Status::Error(400, "Message has already been sent"),
                                     Auto());
+  } else {
+    state->is_result_expected = true;
   }
 }
 

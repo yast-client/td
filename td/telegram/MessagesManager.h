@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -205,7 +205,7 @@ class MessagesManager final : public Actor {
   void on_get_dialog_messages_search_result(DialogId dialog_id, MessageTopic message_topic, const string &query,
                                             DialogId sender_dialog_id, MessageId from_message_id, int32 offset,
                                             int32 limit, MessageSearchFilter filter, const ReactionType &tag,
-                                            int64 random_id, int32 total_count,
+                                            int64 random_id, bool can_be_in_different_dialog, int32 total_count,
                                             vector<tl_object_ptr<telegram_api::Message>> &&messages,
                                             Promise<Unit> &&promise);
 
@@ -301,6 +301,8 @@ class MessagesManager final : public Actor {
   void on_update_dialog_has_scheduled_server_messages(DialogId dialog_id, bool has_scheduled_server_messages);
 
   void on_update_dialog_has_welcome_messages(DialogId dialog_id, bool has_welcome_messages);
+
+  void on_update_folder_peers(vector<telegram_api::object_ptr<telegram_api::folderPeer>> &&folder_peers);
 
   void on_update_dialog_folder_id(DialogId dialog_id, FolderId folder_id);
 
@@ -639,6 +641,8 @@ class MessagesManager final : public Actor {
   DialogId get_dialog_message_sender(MessageFullId message_full_id);
 
   bool have_message_force(MessageFullId message_full_id, const char *source);
+
+  int32 get_message_edit_date(MessageFullId message_full_id, const char *source);
 
   void get_message(MessageFullId message_full_id, Promise<Unit> &&promise);
 
@@ -1861,7 +1865,7 @@ class MessagesManager final : public Actor {
 
   bool process_channel_update(tl_object_ptr<telegram_api::Update> &&update_ptr);
 
-  void on_message_edited(MessageFullId message_full_id, int32 pts, bool had_message);
+  void on_message_edited(MessageFullId message_full_id, int32 pts, bool had_message, int32 old_edit_date);
 
   void delete_messages_from_updates(const vector<MessageId> &message_ids, bool is_permanent);
 
@@ -2113,7 +2117,8 @@ class MessagesManager final : public Actor {
   void delete_sent_message_on_server(DialogId dialog_id, MessageId message_id, EphemeralMessageId ephemeral_message_id,
                                      UserId receiver_user_id, MessageId old_message_id);
 
-  static vector<MessageId> find_dialog_messages(const Dialog *d, const std::function<bool(const Message *)> &condition);
+  static vector<MessageId> find_dialog_messages(const Dialog *d, bool return_last_message_at_the_end,
+                                                const std::function<bool(const Message *)> &condition);
 
   std::function<int32(MessageId)> get_get_message_date(const Dialog *d) const;
 
@@ -2271,7 +2276,7 @@ class MessagesManager final : public Actor {
 
   bool is_message_auto_read(DialogId dialog_id, bool is_outgoing) const;
 
-  void fail_send_message(MessageFullId message_full_id, int32 error_code, const string &error_message);
+  void fail_send_message(MessageFullId message_full_id, int32 error_code, string error_message);
 
   void fail_send_message(MessageFullId message_full_id, Status error);
 
@@ -2644,6 +2649,8 @@ class MessagesManager final : public Actor {
   void set_dialog_last_clear_history_date(Dialog *d, int32 date, MessageId last_clear_history_message_id,
                                           const char *source, bool is_loaded_from_database = false);
 
+  static void fix_unread_count(DialogId dialog_id, int32 &unread_count, const char *name);
+
   static void set_dialog_unread_mention_count(Dialog *d, int32 unread_mention_count);
 
   static void set_dialog_unread_reaction_count(Dialog *d, int32 unread_reaction_count);
@@ -2759,6 +2766,8 @@ class MessagesManager final : public Actor {
 
   void hide_dialog_message_reactions(Dialog *d);
 
+  void show_dialog_message_reactions(Dialog *d);
+
   ChatReactions get_active_reactions(const ChatReactions &available_reactions) const;
 
   ChatReactions get_dialog_active_reactions(const Dialog *d) const;
@@ -2797,7 +2806,8 @@ class MessagesManager final : public Actor {
 
   void fix_dialog_business_bot_manage_bar(DialogId dialog_id, BusinessBotManageBar *business_bot_manage_bar);
 
-  td_api::object_ptr<td_api::ChatActionBar> get_chat_action_bar_object(const Dialog *d) const;
+  td_api::object_ptr<td_api::ChatActionBar> get_chat_action_bar_object(const Dialog *d,
+                                                                       bool hide_unarchive = false) const;
 
   td_api::object_ptr<td_api::businessBotManageBar> get_business_bot_manage_bar_object(const Dialog *d) const;
 
@@ -3077,6 +3087,8 @@ class MessagesManager final : public Actor {
   void do_set_dialog_ai_compose_style(Dialog *d, unique_ptr<AiComposeStyle> &&ai_compose_style);
 
   void clear_dialog_draft_by_sent_message(Dialog *d, const Message *m, bool need_update_dialog_pos);
+
+  void schedule_save_dialog_draft_message_on_server(Dialog *d);
 
   void save_dialog_draft_message_on_server(DialogId dialog_id);
 

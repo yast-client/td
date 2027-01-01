@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1083,6 +1083,16 @@ void ConfigManager::on_result(NetQueryPtr net_query) {
     auto unit_promises = std::move(reload_app_config_queries_);
     reload_app_config_queries_.clear();
     CHECK(!promises.empty() || !unit_promises.empty());
+    auto auth_manager = G()->td().get_actor_unsafe()->auth_manager_.get();
+    if (auth_manager != nullptr && auth_manager->is_bot()) {
+      // the request was sent before the bot logged in
+      for (auto &promise : promises) {
+        promise.set_value(nullptr);
+      }
+      set_promises(unit_promises);
+      return;
+    }
+
     auto result_ptr = fetch_result<telegram_api::help_getAppConfig>(std::move(net_query));
     if (result_ptr.is_error()) {
       fail_promises(promises, result_ptr.error().clone());
@@ -1270,7 +1280,7 @@ void ConfigManager::process_config(tl_object_ptr<telegram_api::config> config) {
   options.set_option_integer("notification_cloud_delay_ms", fix_timeout_ms(config->notify_cloud_delay_ms_));
   options.set_option_integer("notification_default_delay_ms", fix_timeout_ms(config->notify_default_delay_ms_));
 
-  if (is_from_main_dc && !options.have_option("default_reaction_need_sync")) {
+  if (is_from_main_dc && !options.have_option("default_reaction_needs_sync")) {
     ReactionType reaction_type(config->reactions_default_);
     if (!reaction_type.is_empty() && !reaction_type.is_paid_reaction()) {
       options.set_option_string("default_reaction", reaction_type.get_string());
@@ -2111,7 +2121,7 @@ void ConfigManager::process_app_config(tl_object_ptr<telegram_api::JSONValue> &c
           auto gifts = std::move(static_cast<telegram_api::jsonArray *>(value)->value_);
           for (auto &gift : gifts) {
             auto gift_name = get_json_value_string(std::move(gift), key);
-            if (!gift_name.empty() && gift_name.find('\xFF') == string::npos) {
+            if (!gift_name.empty() && gift_name.find('\x01') == string::npos) {
               wallet_card_background_gifts.push_back(gift_name);
             } else {
               LOG(ERROR) << "Receive an invalid wallet card background gift name";
@@ -2195,7 +2205,7 @@ void ConfigManager::process_app_config(tl_object_ptr<telegram_api::JSONValue> &c
   if (wallet_card_background_gifts.empty()) {
     options.set_option_empty("ton_wallet_card_background_gifts");
   } else {
-    options.set_option_string("ton_wallet_card_background_gifts", implode(wallet_card_background_gifts, '\xFF'));
+    options.set_option_string("ton_wallet_card_background_gifts", implode(wallet_card_background_gifts, '\x01'));
   }
 
   options.set_option_string("emoji_sounds", implode(emoji_sounds, ','));

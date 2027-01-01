@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -93,6 +93,8 @@ class CommunityManager final : public Actor {
                                            Promise<Unit> &&promise);
 
   const DialogNotificationSettings *get_community_notification_settings(CommunityId community_id);
+
+  void reload_community_notification_settings(CommunityId community_id);
 
   void reset_all_community_notification_settings();
 
@@ -339,7 +341,7 @@ class CommunityManager final : public Actor {
 
   void on_reload_community_full_for_notification_settings(CommunityId community_id);
 
-  void on_get_community_notification_settings_error(CommunityId community_id);
+  void on_reload_community_notification_settings(CommunityId community_id);
 
   void do_update_community_notification_settings(Community *c, CommunityId community_id,
                                                  DialogNotificationSettings &&new_settings);

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1692,7 +1692,7 @@ class StoryManager::EditStoryQuery final : public Td::ResultHandler {
     }
 
     auto bad_parts = FileManager::get_missing_file_parts(status);
-    if (!bad_parts.empty()) {
+    if (!bad_parts.empty() && pending_story_->file_upload_id_.is_valid()) {
       td_->story_manager_->on_send_story_file_parts_missing(std::move(pending_story_), std::move(bad_parts));
       return;
     }
@@ -3158,6 +3158,9 @@ void StoryManager::get_dialog_expiring_stories(DialogId owner_dialog_id,
 }
 
 void StoryManager::reload_dialog_expiring_stories(DialogId dialog_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (!td_->dialog_manager_->have_input_peer(dialog_id, false, AccessRights::Read) || !can_have_stories(dialog_id)) {
     return;
   }
@@ -3433,6 +3436,9 @@ void StoryManager::view_story_message(StoryFullId story_full_id) {
 }
 
 void StoryManager::on_story_replied(StoryFullId story_full_id, UserId replier_user_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (!replier_user_id.is_valid() || replier_user_id == td_->user_manager_->get_my_id() ||
       !story_full_id.get_story_id().is_server()) {
     return;
@@ -3489,7 +3495,7 @@ void StoryManager::on_story_chosen_reaction_changed(StoryFullId story_full_id, S
     bool need_remove = has_suggested_reaction(story, story->chosen_reaction_type_);
     if (need_add || need_remove) {
       story->interaction_info_.set_chosen_reaction_type(need_add ? reaction_type : ReactionType(),
-                                                        story->chosen_reaction_type_);
+                                                        need_remove ? story->chosen_reaction_type_ : ReactionType());
     }
   }
   story->chosen_reaction_type_ = reaction_type;
@@ -3779,7 +3785,8 @@ void StoryManager::on_get_story_interactions(
 
   StoryViewers story_viewers(td_, total_count, total_forward_count, total_reaction_count, std::move(view_list->views_),
                              std::move(view_list->next_offset_));
-  if (story->content_ != nullptr) {
+  story = get_story_editable(story_full_id);  // the story could be deleted by the received viewers
+  if (story != nullptr && story->content_ != nullptr) {
     bool is_changed = false;
     if (is_full && story->interaction_info_.set_counts(total_count, total_reaction_count)) {
       is_changed = true;
@@ -4580,6 +4587,10 @@ StoryId StoryManager::on_get_new_story(DialogId owner_dialog_id,
     auto privacy_rules = UserPrivacySettingRules::get_user_privacy_setting_rules(td_, std::move(story_item->privacy_));
     auto interaction_info = StoryInteractionInfo(td_, std::move(story_item->views_));
     auto chosen_reaction_type = ReactionType(std::move(story_item->sent_reaction_));
+    if (chosen_reaction_type.is_paid_reaction()) {
+      LOG(ERROR) << "Receive paid reaction for " << story_full_id;
+      chosen_reaction_type = ReactionType();
+    }
 
     if (story->privacy_rules_ != privacy_rules) {
       story->privacy_rules_ = std::move(privacy_rules);
@@ -5633,6 +5644,9 @@ void StoryManager::on_get_story_views(DialogId owner_dialog_id, const vector<Sto
 }
 
 void StoryManager::on_view_dialog_active_stories(vector<DialogId> dialog_ids) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (dialog_ids.empty() || td_->auth_manager_->is_bot()) {
     return;
   }
@@ -5723,6 +5737,7 @@ FileSourceId StoryManager::get_story_file_source_id(StoryFullId story_full_id) {
 }
 
 void StoryManager::reload_story(StoryFullId story_full_id, Promise<Unit> &&promise, const char *source) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (deleted_story_full_ids_.count(story_full_id) > 0) {
     return promise.set_value(Unit());
   }
@@ -5894,6 +5909,7 @@ void StoryManager::get_dialogs_to_send_stories(Promise<td_api::object_ptr<td_api
 }
 
 void StoryManager::reload_dialogs_to_send_stories(Promise<td_api::object_ptr<td_api::chats>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   get_dialogs_to_send_stories_queries_.push_back(std::move(promise));
   if (get_dialogs_to_send_stories_queries_.size() == 1) {
     auto query_promise = PromiseCreator::lambda([actor_id = actor_id(this)](Result<Unit> &&result) {
@@ -6318,6 +6334,9 @@ void StoryManager::on_upload_story_error(FileUploadId file_upload_id, Status sta
 }
 
 void StoryManager::try_send_story(DialogId dialog_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   const auto yet_unsent_story_it = yet_unsent_stories_.find(dialog_id);
   if (yet_unsent_story_it == yet_unsent_stories_.end()) {
     LOG(INFO) << "There is no more stories to send in " << dialog_id;

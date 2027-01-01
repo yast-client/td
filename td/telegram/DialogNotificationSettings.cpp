@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -218,8 +218,9 @@ NeedUpdateDialogNotificationSettings need_update_dialog_notification_settings(
       current_settings->use_default_disable_mention_notifications !=
           new_settings.use_default_disable_mention_notifications ||
       current_settings->disable_mention_notifications != new_settings.disable_mention_notifications;
+  result.need_update_silent_send_message = current_settings->silent_send_message != new_settings.silent_send_message;
   result.are_changed =
-      result.need_update_server || result.need_update_local ||
+      result.need_update_server || result.need_update_local || result.need_update_silent_send_message ||
       current_settings->is_synchronized != new_settings.is_synchronized ||
       are_different_equivalent_notification_sounds(current_settings->sound, new_settings.sound) ||
       are_different_equivalent_notification_sounds(current_settings->story_sound, new_settings.story_sound);

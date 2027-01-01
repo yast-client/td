@@ -1,5 +1,6 @@
 application/andrew-inset			ez
 application/applixware				aw
+application/appx				appx
 application/atom+xml				atom
 application/atomcat+xml				atomcat
 application/atomsvc+xml				atomsvc
@@ -11,6 +12,7 @@ application/cdmi-object				cdmio
 application/cdmi-queue				cdmiq
 application/cu-seeme				cu
 application/davmount+xml			davmount
+application/dicom				dcm
 application/docbook+xml				dbk
 application/dssc+der				dssc
 application/dssc+xml				xdssc
@@ -22,6 +24,7 @@ application/font-tdpfr				pfr
 application/gml+xml				gml
 application/gpx+xml				gpx
 application/gxf					gxf
+application/gzip				gz
 application/hyperstudio				stk
 application/inkml+xml				ink inkml
 application/ipfix				ipfix
@@ -78,7 +81,6 @@ application/reginfo+xml				rif
 application/relax-ng-compact-syntax		rnc
 application/resource-lists+xml			rl
 application/resource-lists-diff+xml		rld
-application/rls-services+xml			rs
 application/rpki-ghostbusters			gbr
 application/rpki-manifest			mft
 application/rpki-roa				roa
@@ -97,6 +99,7 @@ application/shf+xml				shf
 application/smil+xml				smi smil
 application/sparql-query			rq
 application/sparql-results+xml			srx
+application/sql					sql
 application/srgs				gram
 application/srgs+xml				grxml
 application/sru+xml				sru
@@ -130,10 +133,15 @@ application/vnd.anser-web-certificate-issue-initiation	cii
 application/vnd.anser-web-funds-transfer-initiation	fti
 application/vnd.antix.game-component		atx
 application/vnd.apple.installer+xml		mpkg
+application/vnd.apple.keynote			key
 application/vnd.apple.mpegurl			m3u8
+application/vnd.apple.numbers			numbers
+application/vnd.apple.pages			pages
+application/vnd.apple.pkpass			pkpass
 application/vnd.aristanetworks.swi		swi
 application/vnd.astraea-software.iota		iota
 application/vnd.audiograph			aep
+application/vnd.autodesk.fbx			fbx
 application/vnd.blueice.multipass		mpm
 application/vnd.bmi				bmi
 application/vnd.businessobjects			rep
@@ -147,6 +155,7 @@ application/vnd.cluetrust.cartomobile-config		c11amc
 application/vnd.cluetrust.cartomobile-config-pkg	c11amz
 application/vnd.commonspace			csp
 application/vnd.contact.cmsg			cdbcmsg
+application/vnd.corel-draw			cdr
 application/vnd.cosmocaller			cmc
 application/vnd.crick.clicker			clkx
 application/vnd.crick.clicker.keyboard		clkk
@@ -160,6 +169,7 @@ application/vnd.curl.car			car
 application/vnd.curl.pcurl			pcurl
 application/vnd.dart				dart
 application/vnd.data-vision.rdz			rdz
+application/vnd.dbf				dbf
 application/vnd.dece.data			uvf uvvf uvd uvvd
 application/vnd.dece.ttml+xml			uvt uvvt
 application/vnd.dece.unspecified		uvx uvvx
@@ -273,7 +283,6 @@ application/vnd.lotus-1-2-3			123
 application/vnd.lotus-approach			apr
 application/vnd.lotus-freelance			pre
 application/vnd.lotus-notes			nsf
-application/vnd.lotus-organizer			org
 application/vnd.lotus-screencam			scm
 application/vnd.lotus-wordpro			lwp
 application/vnd.macports.portpkg		portpkg
@@ -307,8 +316,8 @@ application/vnd.ms-htmlhelp			chm
 application/vnd.ms-ims				ims
 application/vnd.ms-lrm				lrm
 application/vnd.ms-officetheme			thmx
+application/vnd.ms-outlook			msg
 application/vnd.ms-pki.seccat			cat
-application/vnd.ms-pki.stl			stl
 application/vnd.ms-powerpoint			ppt pps pot
 application/vnd.ms-powerpoint.addin.macroenabled.12		ppam
 application/vnd.ms-powerpoint.presentation.macroenabled.12	pptm
@@ -316,9 +325,14 @@ application/vnd.ms-powerpoint.slide.macroenabled.12		sldm
 application/vnd.ms-powerpoint.slideshow.macroenabled.12		ppsm
 application/vnd.ms-powerpoint.template.macroenabled.12		potm
 application/vnd.ms-project			mpp mpt
+application/vnd.ms-visio.drawing.macroenabled.main+xml	vsdm
+application/vnd.ms-visio.drawing.main+xml	vsdx
+application/vnd.ms-visio.stencil.macroenabled.main+xml	vssm
+application/vnd.ms-visio.template.macroenabled.main+xml	vstm
+application/vnd.ms-visio.template.main+xml	vstx
 application/vnd.ms-word.document.macroenabled.12	docm
 application/vnd.ms-word.template.macroenabled.12	dotm
-application/vnd.ms-works			wps wks wcm wdb
+application/vnd.ms-works			wps wks wcm wdb xlr
 application/vnd.ms-wpl				wpl
 application/vnd.ms-xpsdocument			xps
 application/vnd.mseq				mseq
@@ -357,6 +371,7 @@ application/vnd.oasis.opendocument.text-web		oth
 application/vnd.olpc-sugar			xo
 application/vnd.oma.dd2+xml			dd2
 application/vnd.openofficeorg.extension		oxt
+application/vnd.openstreetmap.data+xml		osm
 application/vnd.openxmlformats-officedocument.presentationml.presentation	pptx
 application/vnd.openxmlformats-officedocument.presentationml.slide	sldx
 application/vnd.openxmlformats-officedocument.presentationml.slideshow	ppsx
@@ -381,6 +396,7 @@ application/vnd.proteus.magazine		mgz
 application/vnd.publishare-delta-tree		qps
 application/vnd.pvi.ptid1			ptid
 application/vnd.quark.quarkxpress		qxd qxt qwd qwt qxl qxb
+application/vnd.rar				rar
 application/vnd.realvnc.bed			bed
 application/vnd.recordare.musicxml		mxl
 application/vnd.recordare.musicxml+xml		musicxml
@@ -449,7 +465,8 @@ application/vnd.wap.wmlc			wmlc
 application/vnd.wap.wmlscriptc			wmlsc
 application/vnd.webturbo			wtb
 application/vnd.wolfram.player			nbp
-application/vnd.wordperfect			wpd
+application/vnd.wolfram.wl			wl
+application/vnd.wordperfect			wpd wp5
 application/vnd.wqd				wqd
 application/vnd.wt.stf				stf
 application/vnd.xara				xar
@@ -474,11 +491,13 @@ application/x-7z-compressed			7z
 application/x-abiword				abw
 application/x-ace-compressed			ace
 application/x-apple-diskimage			dmg
+application/x-arj				arj
 application/x-authorware-bin			aab x32 u32 vox
 application/x-authorware-map			aam
 application/x-authorware-seg			aas
 application/x-bcpio				bcpio
 application/x-bittorrent			torrent
+application/x-blender				blend
 application/x-blorb				blb blorb
 application/x-bzip				bz
 application/x-bzip2				bz2 boz
@@ -487,6 +506,8 @@ application/x-cdlink				vcd
 application/x-cfs-compressed			cfs
 application/x-chat				chat
 application/x-chess-pgn				pgn
+application/x-chrome-extension			crx
+application/x-compress				z
 application/x-conference			nsc
 application/x-cpio				cpio
 application/x-csh				csh
@@ -544,11 +565,14 @@ application/x-msterminal			trm
 application/x-mswrite				wri
 application/x-netcdf				nc cdf
 application/x-nzb				nzb
+application/x-perl				pl
 application/x-pkcs12				p12 pfx
 application/x-pkcs7-certificates		p7b spc
 application/x-pkcs7-certreqresp			p7r
 application/x-rar-compressed			rar
 application/x-research-info-systems		ris
+application/x-rpm				rpm
+application/x-ruby				rb
 application/x-sh				sh
 application/x-shar				shar
 application/x-shockwave-flash			swf
@@ -577,6 +601,7 @@ application/x-xliff+xml				xlf
 application/x-xpinstall				xpi
 application/x-xz				xz
 application/x-zmachine				z1 z2 z3 z4 z5 z6 z7 z8
+application/x.scratch.sb3			sb3
 application/xaml+xml				xaml
 application/xcap-diff+xml			xdf
 application/xenc+xml				xenc
@@ -588,9 +613,11 @@ application/xproc+xml				xpl
 application/xslt+xml				xslt
 application/xspf+xml				xspf
 application/xv+xml				mxml xhvml xvml xvm
+application/yaml				yaml yml
 application/yang				yang
 application/yin+xml				yin
-application/zip					zip
+application/zip					zip zipx
+audio/aac					aac adts
 audio/adpcm					adp
 audio/basic					au snd
 audio/flac					flac
@@ -612,7 +639,7 @@ audio/vnd.nuera.ecelp7470			ecelp7470
 audio/vnd.nuera.ecelp9600			ecelp9600
 audio/vnd.rip					rip
 audio/webm					weba
-audio/x-aac					aac
+audio/x-aac					aac adts
 audio/x-aiff					aif aiff aifc
 audio/x-caf					caf
 audio/x-matroska				mka
@@ -637,6 +664,7 @@ font/woff2					woff2
 image/avif					avif
 image/bmp					bmp
 image/cgm					cgm
+image/emf					emf
 image/g3fax					g3
 image/gif					gif
 image/heic					heic
@@ -663,16 +691,20 @@ image/vnd.fpx					fpx
 image/vnd.fst					fst
 image/vnd.fujixerox.edmics-mmr			mmr
 image/vnd.fujixerox.edmics-rlc			rlc
+image/vnd.microsoft.icon			ico
+image/vnd.ms-dds				dds
 image/vnd.ms-modi				mdi
 image/vnd.ms-photo				wdp
 image/vnd.net-fpx				npx
 image/vnd.wap.wbmp				wbmp
 image/vnd.xiff					xif
 image/webp					webp
+image/wmf					wmf
 image/x-3ds					3ds
 image/x-cmu-raster				ras
 image/x-cmx					cmx
 image/x-freehand				fh fhc fh4 fh5 fh7
+image/x-icns					icns
 image/x-icon					ico
 image/x-mrsid-image				sid
 image/x-pcx					pcx
@@ -683,12 +715,16 @@ image/x-portable-graymap			pgm
 image/x-portable-pixmap				ppm
 image/x-rgb					rgb
 image/x-tga					tga
+image/x-win-bitmap				cur
 image/x-xbitmap					xbm
 image/x-xpixmap					xpm
 image/x-xwindowdump				xwd
-message/rfc822					eml mime
+message/rfc822					eml mime mht
 model/iges					igs iges
 model/mesh					msh mesh silo
+model/obj					obj
+model/step					step stp
+model/stl					stl
 model/vnd.collada+xml				dae
 model/vnd.dwf					dwf
 model/vnd.gdl					gdl
@@ -704,18 +740,22 @@ text/css					css
 text/csv					csv
 text/html					html htm
 text/javascript					js mjs
+text/julia					jl
 text/markdown					md
 text/n3						n3
-text/plain					txt text conf def list log in
+text/org					org
+text/plain					txt text conf def list log in ini
 text/prs.lines.tag				dsc
 text/richtext					rtx
+text/rust					rs
 text/sgml					sgml sgm
 text/swift					swift
 text/tab-separated-values			tsv
 text/troff					t tr roff man me ms
 text/turtle					ttl
 text/uri-list					uri uris urls
-text/vcard					vcard
+text/vbscript					vbs
+text/vcard					vcf vcard
 text/vnd.curl					curl
 text/vnd.curl.dcurl				dcurl
 text/vnd.curl.mcurl				mcurl
@@ -729,17 +769,40 @@ text/vnd.in3d.spot				spot
 text/vnd.sun.j2me.app-descriptor		jad
 text/vnd.wap.wml				wml
 text/vnd.wap.wmlscript				wmls
+text/x-abap					abap
+text/x-adasrc					adb ads
 text/x-asm					s asm
-text/x-c					c cc cxx cpp h hh dic
+text/x-basic					bas
+text/x-c					c h dic
+text/x-c++hdr					hpp hh hxx h++ hp inl ipp tcc tpp txx
+text/x-c++src					cpp cc cxx c++ cp cppm ccm cxxm c++m ixx mxx
+text/x-cobol					cbl cob
+text/x-common-lisp				lisp
+text/x-csharp					cs
+text/x-dsrc					d
 text/x-fortran					f for f77 f90
+text/x-go					go
+text/x-haskell					hs
 text/x-java-source				java
+text/x-kotlin					kt
+text/x-lua					lua
+text/x-ms-regedit				reg
 text/x-nfo					nfo
+text/x-ocaml					ml
 text/x-opml					opml
 text/x-pascal					p pas
 text/x-php					php
+text/x-plsql					pkb pks
+text/x-python					py
+text/x-r					r
+text/x-sas					sas
+text/x-scala					scala
 text/x-setext					etx
 text/x-sfv					sfv
-text/x-uuencode					uu
+text/x-sml					sml
+text/x-svsrc					sv
+text/x-uuencode					uu uue
+text/x-vb					vb
 text/x-vcalendar				vcs
 text/x-vcard					vcf
 video/3gpp					3gp

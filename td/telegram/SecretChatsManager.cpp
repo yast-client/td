@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -99,6 +99,11 @@ void SecretChatsManager::start_up() {
 }
 
 void SecretChatsManager::create_chat(UserId user_id, int64 user_access_hash, Promise<SecretChatId> promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
+  if (!use_secret_chats_) {
+    return promise.set_error(400, "Secret chats are disabled");
+  }
+
   int32 random_id;
   do {
     random_id = Random::secure_int32() & 0x7fffffff;
@@ -110,6 +115,10 @@ void SecretChatsManager::create_chat(UserId user_id, int64 user_access_hash, Pro
 }
 
 void SecretChatsManager::cancel_chat(SecretChatId secret_chat_id, bool delete_history, Promise<> promise) {
+  if (!use_secret_chats_) {
+    return promise.set_error(400, "Secret chats are disabled");
+  }
+
   auto actor = get_chat_actor(secret_chat_id.get());
   auto safe_promise = SafePromise<>(std::move(promise), Unit());
   send_closure(actor, &SecretChatActor::cancel_chat, delete_history, false, std::move(safe_promise));
@@ -451,7 +460,7 @@ unique_ptr<SecretChatActor::Context> SecretChatsManager::make_secret_chat_contex
 }
 
 ActorId<SecretChatActor> SecretChatsManager::create_chat_actor_impl(int32 id, bool can_be_empty) {
-  if (id == 0) {
+  if (id == 0 || close_flag_ || !use_secret_chats_) {
     return Auto();
   }
   auto it_flag = id_to_actor_.emplace(id, ActorOwn<SecretChatActor>());

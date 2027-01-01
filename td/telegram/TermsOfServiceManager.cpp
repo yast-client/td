@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -182,6 +182,7 @@ void TermsOfServiceManager::accept_terms_of_service(string &&terms_of_service_id
 }
 
 void TermsOfServiceManager::on_accept_terms_of_service(Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   pending_terms_of_service_ = TermsOfService();
   promise.set_value(Unit());
   schedule_get_terms_of_service(0);

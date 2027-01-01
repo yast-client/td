@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1118,6 +1118,8 @@ class UserManager final : public Actor {
   void add_set_profile_photo_to_cache(UserId user_id, Photo &&photo, bool is_fallback);
 
   bool delete_my_profile_photo_from_cache(int64 profile_photo_id, bool was_in_list);
+
+  void on_get_me(Promise<Unit> &&promise);
 
   void toggle_username_is_active_impl(string &&username, bool is_active, Promise<Unit> &&promise);
 

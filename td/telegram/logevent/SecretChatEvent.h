@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -322,11 +322,15 @@ class InboundSecretMessage final : public SecretChatLogEventBase<InboundSecretMe
   }
 
   StringBuilder &print(StringBuilder &sb) const final {
-    return sb << "[Logevent InboundSecretMessage " << tag("id", log_event_id()) << tag("chat_id", chat_id)
-              << tag("date", date) << tag("auth_key_id", format::as_hex(auth_key_id)) << tag("message_id", message_id)
-              << tag("my_in_seq_no", my_in_seq_no) << tag("my_out_seq_no", my_out_seq_no)
-              << tag("his_in_seq_no", his_in_seq_no) << tag("message", to_string(decrypted_message_layer))
-              << tag("is_pending", is_pending) << format::cond(file != nullptr, tag("file", *file)) << "]";
+    sb << "[Logevent InboundSecretMessage " << tag("id", log_event_id()) << tag("chat_id", chat_id) << tag("date", date)
+       << tag("auth_key_id", format::as_hex(auth_key_id)) << tag("message_id", message_id)
+       << tag("my_in_seq_no", my_in_seq_no) << tag("my_out_seq_no", my_out_seq_no)
+       << tag("his_in_seq_no", his_in_seq_no) << tag("message", to_string(decrypted_message_layer))
+       << tag("is_pending", is_pending);
+    if (file != nullptr) {
+      sb << tag("file", *file);
+    }
+    return sb << "]";
   }
 };
 

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -76,6 +76,8 @@ class StickersManager final : public Actor {
   int64 get_sticker_id(FileId sticker_id) const;
 
   bool is_premium_custom_emoji(CustomEmojiId custom_emoji_id, bool default_result) const;
+
+  bool have_sticker(FileId file_id) const;
 
   bool have_sticker(StickerSetId sticker_set_id, int64 sticker_id);
 

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -955,7 +955,8 @@ unique_ptr<QuickReplyManager::QuickReplyMessage> QuickReplyManager::create_messa
 
       auto content_type = content->get_type();
       if (is_service_message_content(content_type) || content_type == MessageContentType::LiveLocation ||
-          is_expired_message_content(content_type) || content_type == MessageContentType::PaidMedia) {
+          is_expired_message_content(content_type) || content_type == MessageContentType::PaidMedia ||
+          content_type == MessageContentType::Giveaway || content_type == MessageContentType::GiveawayWinners) {
         LOG(ERROR) << "Receive " << content_type << " from " << source;
         break;
       }
@@ -1100,6 +1101,9 @@ void QuickReplyManager::get_quick_reply_shortcuts(Promise<Unit> &&promise) {
 }
 
 void QuickReplyManager::reload_quick_reply_shortcuts() {
+  if (G()->close_flag()) {
+    return;
+  }
   if (td_->auth_manager_->is_bot()) {
     return;
   }
@@ -1132,13 +1136,15 @@ void QuickReplyManager::on_reload_quick_reply_shortcuts(
       td_->user_manager_->on_get_users(std::move(shortcuts->users_), "messages.quickReplies");
       td_->chat_manager_->on_get_chats(std::move(shortcuts->chats_), "messages.quickReplies");
 
-      FlatHashMap<MessageId, telegram_api::object_ptr<telegram_api::Message>, MessageIdHash> message_id_to_message;
+      // all messages must be created before any of them is registered, because creation of a message can update
+      // content of registered messages, but new messages aren't added to the list of shortcuts yet
+      FlatHashMap<MessageId, unique_ptr<QuickReplyMessage>, MessageIdHash> message_id_to_message;
       for (auto &message : shortcuts->messages_) {
         auto message_id = MessageId::get_message_id(message, false);
         if (!message_id.is_valid()) {
           continue;
         }
-        message_id_to_message[message_id] = std::move(message);
+        message_id_to_message[message_id] = create_message(std::move(message), "on_reload_quick_reply_shortcuts");
       }
 
       FlatHashSet<QuickReplyShortcutId, QuickReplyShortcutIdHash> old_shortcut_ids;
@@ -1167,7 +1173,6 @@ void QuickReplyManager::on_reload_quick_reply_shortcuts(
           continue;
         }
         added_shortcut_ids.insert(shortcut_id);
-        added_shortcut_names.insert(quick_reply->shortcut_);
 
         MessageId first_message_id(ServerMessageId(quick_reply->top_message_));
         auto it = message_id_to_message.find(first_message_id);
@@ -1175,7 +1180,7 @@ void QuickReplyManager::on_reload_quick_reply_shortcuts(
           LOG(ERROR) << "Can't find last " << first_message_id << " in " << shortcut_id;
           continue;
         }
-        auto message = create_message(std::move(it->second), "on_reload_quick_reply_shortcuts");
+        auto message = std::move(it->second);
         message_id_to_message.erase(it);
         if (message == nullptr) {
           continue;
@@ -1184,6 +1189,7 @@ void QuickReplyManager::on_reload_quick_reply_shortcuts(
           LOG(ERROR) << "Receive message from " << message->shortcut_id << " instead of " << shortcut_id;
           continue;
         }
+        added_shortcut_names.insert(quick_reply->shortcut_);
 
         auto shortcut = td::make_unique<Shortcut>();
         shortcut->name_ = std::move(quick_reply->shortcut_);
@@ -1518,6 +1524,9 @@ void QuickReplyManager::update_quick_reply_message(unique_ptr<QuickReplyMessage>
 
 void QuickReplyManager::on_external_update_message_content(QuickReplyMessageFullId message_full_id, const char *source,
                                                            bool expect_no_message) {
+  if (G()->close_flag()) {
+    return;
+  }
   const auto *s = get_shortcut(message_full_id.get_quick_reply_shortcut_id());
   auto message_id = message_full_id.get_message_id();
   const auto *m = get_message(s, message_id);
@@ -2012,6 +2021,9 @@ Result<td_api::object_ptr<td_api::quickReplyMessages>> QuickReplyManager::send_m
 }
 
 void QuickReplyManager::do_send_message(const QuickReplyMessage *m) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(m != nullptr);
   bool is_edit = m->message_id.is_any_server();
   auto message_full_id = QuickReplyMessageFullId(m->shortcut_id, m->message_id);
@@ -2488,6 +2500,7 @@ void QuickReplyManager::get_quick_reply_shortcut_messages(QuickReplyShortcutId s
 }
 
 void QuickReplyManager::reload_quick_reply_messages(QuickReplyShortcutId shortcut_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (td_->auth_manager_->is_bot()) {
     return promise.set_error(400, "Not supported by bots");
   }
@@ -2633,6 +2646,7 @@ int64 QuickReplyManager::get_quick_reply_messages_hash(const Shortcut *s) {
 
 void QuickReplyManager::reload_quick_reply_message(QuickReplyShortcutId shortcut_id, MessageId message_id,
                                                    Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (td_->auth_manager_->is_bot()) {
     return promise.set_error(400, "Not supported by bots");
   }
@@ -3193,9 +3207,17 @@ string QuickReplyManager::get_quick_reply_shortcuts_database_key() {
 
 void QuickReplyManager::save_quick_reply_shortcuts() {
   CHECK(shortcuts_.are_inited_);
+  auto log_event = log_event_store(shortcuts_, false);
+  constexpr size_t MAX_LOG_EVENT_SIZE = 1 << 20;
+  if (log_event.size() > MAX_LOG_EVENT_SIZE) {
+    LOG(INFO) << "Don't save quick reply shortcuts of size " << log_event.size();
+    // the previously saved shortcuts are outdated and must not be loaded after restart
+    G()->td_db()->get_binlog_pmc()->erase(get_quick_reply_shortcuts_database_key());
+    return;
+  }
+
   LOG(INFO) << "Save quick reply shortcuts";
-  G()->td_db()->get_binlog_pmc()->set(get_quick_reply_shortcuts_database_key(),
-                                      log_event_store(shortcuts_, false).as_slice().str());
+  G()->td_db()->get_binlog_pmc()->set(get_quick_reply_shortcuts_database_key(), log_event.as_slice().str());
 }
 
 void QuickReplyManager::load_quick_reply_shortcuts() {

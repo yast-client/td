@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -96,7 +96,7 @@ void StoryInteractionInfo::set_chosen_reaction_type(const ReactionType &new_reac
     CHECK(!new_reaction_type.is_paid_reaction());
     bool is_found = false;
     for (auto it = reaction_counts_.begin(); it != reaction_counts_.end(); ++it) {
-      if (it->first == old_reaction_type) {
+      if (it->first == new_reaction_type) {
         it->second++;
         is_found = true;
       }

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -359,8 +359,28 @@ void OptionManager::set_option_integer(Slice name, int64 value) {
   set_option(name, PSLICE() << 'I' << value);
 }
 
-void OptionManager::set_option_string(Slice name, Slice value) {
+Status OptionManager::check_string_option_value(Slice value) {
+  constexpr size_t MAX_STRING_OPTION_LENGTH = 1 << 20;
+  if (value.size() > MAX_STRING_OPTION_LENGTH) {
+    return Status::Error(400, "Option value is too long");
+  }
+  if (!check_utf8(value)) {
+    return Status::Error(400, "Option value must be encoded in UTF-8");
+  }
+  return Status::OK();
+}
+
+void OptionManager::set_option_string_unchecked(Slice name, Slice value) {
   set_option(name, PSLICE() << 'S' << value);
+}
+
+void OptionManager::set_option_string(Slice name, Slice value) {
+  auto status = check_string_option_value(value);
+  if (status.is_error()) {
+    LOG(ERROR) << "Can't set option \"" << name << "\": " << status;
+    return;
+  }
+  set_option_string_unchecked(name, value);
 }
 
 bool OptionManager::have_option(Slice name) const {
@@ -597,7 +617,7 @@ td_api::object_ptr<td_api::Update> OptionManager::get_internal_option_update(Sli
         full_split(get_option_string(name), ' '));
   }
   if (name == "default_reaction") {
-    return ReactionType(get_option_string(name)).get_update_default_reaction_type();
+    return ReactionType::from_string(get_option_string(name)).get_update_default_reaction_type();
   }
   if (name == "otherwise_relogin_days") {
     auto days = narrow_cast<int32>(get_option_integer(name));
@@ -917,12 +937,13 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
       if (str_value.empty()) {
         set_option_empty(name);
       } else {
-        if (!check_utf8(str_value)) {
-          promise.set_error(400, "Option value must be encoded in UTF-8");
+        auto status = check_string_option_value(str_value);
+        if (status.is_error()) {
+          promise.set_error(std::move(status));
           return false;
         }
         if (check_value(str_value)) {
-          set_option_string(name, str_value);
+          set_option_string_unchecked(name, str_value);
         } else {
           promise.set_error(400, PSLICE() << "Option \"" << name << "\" can't have specified value");
           return false;
@@ -948,6 +969,9 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
       break;
     case 'c':
       if (!is_bot && set_string_option("connection_parameters", [](Slice value) {
+            if (value.size() > (1 << 16)) {
+              return false;
+            }
             string value_copy = value.str();
             auto r_json_value = get_json_value(value_copy);
             if (r_json_value.is_error()) {
@@ -1134,10 +1158,8 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
           break;
         case td_api::optionValueString::ID: {
           const string &str_value = static_cast<const td_api::optionValueString *>(value.get())->value_;
-          if (!check_utf8(str_value)) {
-            return promise.set_error(400, "Option value must be encoded in UTF-8");
-          }
-          set_option_string(name, str_value);
+          TRY_STATUS_PROMISE(promise, check_string_option_value(str_value));
+          set_option_string_unchecked(name, str_value);
           break;
         }
         default:

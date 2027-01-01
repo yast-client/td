@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -509,6 +509,15 @@ Status SessionConnection::on_packet(const MsgInfo &info,
 }
 
 Status SessionConnection::on_slice_packet(const MsgInfo &info, Slice packet) {
+  static constexpr int32 MAX_PACKET_DEPTH = 5;  // a packet can contain a container with compressed objects
+  if (packet_depth_ >= MAX_PACKET_DEPTH) {
+    return Status::Error("Receive too many nested packets");
+  }
+  packet_depth_++;
+  SCOPE_EXIT {
+    packet_depth_--;
+  };
+
   if (info.seq_no & 1) {
     send_ack(info.message_id);
   }
@@ -960,8 +969,9 @@ void SessionConnection::flush_packet() {
   size_t send_size = 0;
   if (has_salt) {
     // send at most MAX_QUERY_COUNT queries, of total size up to 2^15
+    auto header_size = auth_data_->get_header().size();
     while (send_till < to_send_.size() && send_till < MAX_QUERY_COUNT && send_size < (1 << 15)) {
-      send_size += to_send_[send_till].packet.size();
+      send_size += header_size + to_send_[send_till].packet.size();
       send_till++;
     }
   }

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1842,6 +1842,7 @@ void DialogManager::migrate_dialog_to_megagroup(DialogId dialog_id,
 }
 
 void DialogManager::on_migrate_chat_to_megagroup(ChatId chat_id, Promise<td_api::object_ptr<td_api::chat>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto channel_id = td_->chat_manager_->get_chat_migrated_to_channel_id(chat_id);
   if (!channel_id.is_valid()) {
     LOG(ERROR) << "Can't find the supergroup to which the basic group has migrated";
@@ -2069,7 +2070,7 @@ bool DialogManager::on_get_dialog_error(DialogId dialog_id, const Status &status
   if (G()->is_expected_error(status)) {
     return true;
   }
-  if (message == Slice("SEND_AS_PEER_INVALID")) {
+  if (message == Slice("SEND_AS_PEER_INVALID") && dialog_id.is_valid()) {
     reload_dialog_info_full(dialog_id, "SEND_AS_PEER_INVALID");
     return true;
   }
@@ -2973,6 +2974,7 @@ void DialogManager::report_dialog(DialogId dialog_id, const string &option_id, c
 
 void DialogManager::report_dialog_photo(DialogId dialog_id, FileId file_id, ReportReason &&reason,
                                         Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   TRY_STATUS_PROMISE(promise, check_dialog_access(dialog_id, false, AccessRights::Read, "report_dialog_photo"));
 
   if (!can_report_dialog(dialog_id)) {
@@ -3267,6 +3269,7 @@ td_api::object_ptr<td_api::CheckChatUsernameResult> DialogManager::get_check_cha
 }
 
 void DialogManager::send_resolve_dialog_username_query(const string &username, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   CHECK(!username.empty());
   auto &queries = resolve_dialog_username_queries_[username];
   queries.push_back(std::move(promise));

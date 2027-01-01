@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -579,10 +579,11 @@ void NotificationManager::load_notifications_from_database(const NotificationGro
   auto first_notification_id = get_first_notification_id(group);
   auto from_notification_id = first_notification_id.is_valid() ? first_notification_id : NotificationId::max();
   auto first_object_id = get_first_object_id(group);
-  auto promise = PromiseCreator::lambda(
-      [actor_id = actor_id(this), group_id = group_key.group_id, limit](Result<vector<Notification>> r_notifications) {
-        send_closure_later(actor_id, &NotificationManager::on_get_notifications_from_database, group_id, limit,
-                           std::move(r_notifications));
+  auto promise =
+      PromiseCreator::lambda([actor_id = actor_id(this), generation = groups_generation_, group_id = group_key.group_id,
+                              limit](Result<vector<Notification>> r_notifications) {
+        send_closure_later(actor_id, &NotificationManager::on_get_notifications_from_database, generation, group_id,
+                           limit, std::move(r_notifications));
       });
 
   switch (group.type) {
@@ -602,8 +603,14 @@ void NotificationManager::load_notifications_from_database(const NotificationGro
   }
 }
 
-void NotificationManager::on_get_notifications_from_database(NotificationGroupId group_id, size_t limit,
+void NotificationManager::on_get_notifications_from_database(uint32 generation, NotificationGroupId group_id,
+                                                             size_t limit,
                                                              Result<vector<Notification>> r_notifications) {
+  if (generation != groups_generation_) {
+    // all groups were deleted after the request was sent
+    return;
+  }
+
   auto group_it = get_group(group_id);
   CHECK(group_it != groups_.end());
   auto &group = group_it->second;
@@ -2519,7 +2526,13 @@ void NotificationManager::on_notification_group_count_max_changed(bool send_upda
       last_loaded_notification_group_key_.last_notification_date = std::numeric_limits<int32>::max();
       CHECK(pending_updates_.empty());
       groups_.clear();
+      groups_generation_++;
       group_keys_.clear();
+      active_call_notifications_.clear();
+      for (auto &it : dialog_id_to_call_notification_group_id_) {
+        available_call_notification_group_ids_.insert(it.second);
+      }
+      dialog_id_to_call_notification_group_id_.clear();
     }
   }
 
@@ -2709,6 +2722,9 @@ void NotificationManager::run_contact_registered_notifications_sync() {
 }
 
 void NotificationManager::on_contact_registered_notifications_sync(bool is_disabled, Result<Unit> result) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(contact_registered_notifications_sync_state_ == SyncState::Pending);
   if (is_disabled != disable_contact_registered_notifications_) {
     return run_contact_registered_notifications_sync();
@@ -2995,9 +3011,8 @@ Status NotificationManager::parse_push_notification_attach(DialogId dialog_id, s
           ends_with(loc_key, "MESSAGE_VIDEO") || ends_with(loc_key, "MESSAGE_VIDEO_NOTE") ||
           ends_with(loc_key, "MESSAGE_VOICE_NOTE") || ends_with(loc_key, "MESSAGE_TEXT")) {
         VLOG(notifications) << "Have attached document";
-        attached_document =
-            td_->documents_manager_->on_get_document(telegram_api::move_object_as<telegram_api::document>(result),
-                                                     dialog_id, false, ends_with(loc_key, "MESSAGE_LIVE_PHOTO"));
+        attached_document = td_->documents_manager_->on_get_document(
+            telegram_api::move_object_as<telegram_api::document>(result), dialog_id, false, false);
         if (!attached_document.is_empty()) {
           if (ends_with(loc_key, "_NOTE")) {
             loc_key.resize(loc_key.rfind('_'));

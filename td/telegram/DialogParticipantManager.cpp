@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1600,6 +1600,7 @@ void DialogParticipantManager::on_update_dialog_administrators(DialogId dialog_i
 void DialogParticipantManager::reload_dialog_administrators(
     DialogId dialog_id, const vector<DialogAdministrator> &dialog_administrators,
     Promise<td_api::object_ptr<td_api::chatAdministrators>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto dialog_type = dialog_id.get_type();
   if (td_->dialog_manager_->is_monoforum_channel(dialog_id) ||
       (dialog_type == DialogType::Chat && !td_->chat_manager_->get_chat_status(dialog_id.get_chat_id()).is_member())) {
@@ -1782,7 +1783,7 @@ void DialogParticipantManager::on_update_channel_participant(
     return;
   }
   if (new_dialog_participant.status_.is_administrator() && user_id == td_->user_manager_->get_my_id() &&
-      !new_dialog_participant.status_.can_be_edited()) {
+      new_dialog_participant.dialog_id_ != DialogId(user_id) && !new_dialog_participant.status_.can_be_edited()) {
     LOG(ERROR) << "Fix wrong can_be_edited in " << new_dialog_participant << " from " << channel_id << " changed from "
                << old_dialog_participant;
     new_dialog_participant.status_.toggle_can_be_edited();
@@ -2016,6 +2017,7 @@ DialogParticipants DialogParticipantManager::search_private_chat_participants(Us
 void DialogParticipantManager::search_chat_participants(ChatId chat_id, const string &query, int32 limit,
                                                         DialogParticipantFilter filter,
                                                         Promise<DialogParticipants> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   TRY_STATUS_PROMISE(promise, check_limit(limit, true));
 
   auto load_chat_full_promise = PromiseCreator::lambda([actor_id = actor_id(this), chat_id, query, limit, filter,
@@ -2065,6 +2067,7 @@ void DialogParticipantManager::do_search_chat_participants(ChatId chat_id, const
 void DialogParticipantManager::get_channel_participants(ChannelId channel_id, ChannelParticipantFilter &&filter,
                                                         string additional_query, int32 offset, int32 limit,
                                                         int32 additional_limit, Promise<DialogParticipants> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_CHANNEL_PARTICIPANTS, true));
 
   if (offset < 0) {
@@ -2386,6 +2389,24 @@ void DialogParticipantManager::set_dialog_participant_status(
   }
 }
 
+Status DialogParticipantManager::can_set_dialog_participant_rank(DialogId dialog_id, UserId user_id) const {
+  auto permissions = td_->dialog_manager_->get_dialog_permissions(dialog_id);
+  if (user_id == td_->user_manager_->get_my_id()) {
+    if (!permissions.is_member()) {
+      return Status::Error(400, "Not in the chat");
+    }
+    if (!permissions.is_administrator() && !permissions.can_edit_rank()) {
+      return Status::Error(400, "Not enough rights to change own tag");
+    }
+    return Status::OK();
+  }
+
+  if (!permissions.is_administrator()) {
+    return Status::Error(400, "Not enough rights to change tags of other members");
+  }
+  return Status::OK();
+}
+
 void DialogParticipantManager::set_dialog_participant_rank(DialogId dialog_id, UserId user_id, string &&rank,
                                                            Promise<Unit> &&promise) {
   TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Read,
@@ -2400,10 +2421,7 @@ void DialogParticipantManager::set_dialog_participant_rank(DialogId dialog_id, U
       if (td_->dialog_manager_->is_broadcast_channel(dialog_id)) {
         return promise.set_error(400, "Chat member tag can't be changed in channels");
       }
-      if (user_id != td_->user_manager_->get_my_id() &&
-          !td_->dialog_manager_->get_dialog_permissions(dialog_id).can_manage_ranks()) {
-        return promise.set_error(400, "Not enough rights to change tags of other members");
-      }
+      TRY_STATUS_PROMISE(promise, can_set_dialog_participant_rank(dialog_id, user_id));
       rank = strip_empty_characters(std::move(rank), 16);
       const auto *administrator = get_dialog_administrator(dialog_id, user_id);
       if (administrator != nullptr && administrator->get_rank() != rank) {
@@ -2537,8 +2555,7 @@ void DialogParticipantManager::add_chat_participant(ChatId chat_id, UserId user_
   TRY_RESULT_PROMISE(promise, input_user, td_->user_manager_->get_input_user(user_id));
 
   // TODO invoke after
-  td_->create_handler<AddChatUserQuery>(std::move(promise))
-      ->send(chat_id, std::move(input_user), forward_limit);
+  td_->create_handler<AddChatUserQuery>(std::move(promise))->send(chat_id, std::move(input_user), forward_limit);
 }
 
 void DialogParticipantManager::set_chat_participant_status(ChatId chat_id, UserId user_id,
@@ -2619,8 +2636,7 @@ void DialogParticipantManager::send_edit_chat_admin_query(ChatId chat_id, UserId
   TRY_STATUS_PROMISE(promise, G()->close_status());
   TRY_RESULT_PROMISE(promise, input_user, td_->user_manager_->get_input_user(user_id));
 
-  td_->create_handler<EditChatAdminQuery>(std::move(promise))
-      ->send(chat_id, std::move(input_user), is_administrator);
+  td_->create_handler<EditChatAdminQuery>(std::move(promise))->send(chat_id, std::move(input_user), is_administrator);
 }
 
 void DialogParticipantManager::delete_chat_participant(ChatId chat_id, UserId user_id, bool revoke_messages,
@@ -2953,6 +2969,7 @@ void DialogParticipantManager::set_channel_participant_status_impl(ChannelId cha
                                                                    DialogParticipantStatus old_status,
                                                                    bool ignore_restricted_is_member,
                                                                    Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   old_status.set_rank(string());
   if (old_status == new_status && !old_status.is_creator()) {
     return promise.set_value(Unit());
@@ -3047,6 +3064,7 @@ void DialogParticipantManager::promote_channel_participant(ChannelId channel_id,
                                                            const DialogParticipantStatus &new_status,
                                                            const DialogParticipantStatus &old_status,
                                                            Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   LOG(INFO) << "Promote " << user_id << " in " << channel_id << " from " << old_status << " to " << new_status;
   if (td_->chat_manager_->is_monoforum_channel(channel_id)) {
     return promise.set_error(400, "Can't promote members in the chat");

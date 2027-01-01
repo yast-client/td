@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -800,7 +800,8 @@ class GetPassportConfig final : public NetQueryCallback {
         begin_pos += 4 + country_code_.size();
         auto end_pos = data.find('"', begin_pos);
         if (end_pos == string::npos) {
-          return promise_.set_error(500, "Wrong server response");
+          promise_.set_error(500, "Wrong server response");
+          break;
         }
         promise_.set_value(td_api::make_object<td_api::text>(data.substr(begin_pos, end_pos - begin_pos)));
         break;
@@ -864,6 +865,7 @@ void SecureManager::on_delete_secure_value(SecureValueType type, Promise<Unit> p
 void SecureManager::set_secure_value_errors(Td *td, tl_object_ptr<telegram_api::InputUser> input_user,
                                             vector<tl_object_ptr<td_api::inputPassportElementError>> errors,
                                             Promise<Unit> promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   CHECK(td != nullptr);
   CHECK(input_user != nullptr);
   vector<tl_object_ptr<telegram_api::SecureValueError>> input_errors;

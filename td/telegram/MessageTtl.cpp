@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -16,7 +16,9 @@ bool MessageTtl::is_empty() const {
 
 MessageTtl::MessageTtl(int32 period, const char *source) : period_(period) {
   if (period_ < 0) {
-    LOG(ERROR) << "Receive message auto-delete time " << period_ << " from " << source;
+    if (source != nullptr) {
+      LOG(ERROR) << "Receive message auto-delete time " << period_ << " from " << source;
+    }
     period_ = 0;
   }
 }

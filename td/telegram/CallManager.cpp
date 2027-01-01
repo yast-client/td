@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -188,6 +188,14 @@ void CallManager::update_call(telegram_api::object_ptr<telegram_api::updatePhone
     }
   }();
   LOG(DEBUG) << "Receive UpdateCall for " << call_id;
+
+  if (call->phone_call_->get_id() == telegram_api::phoneCallRequested::ID) {
+    UserId admin_user_id(static_cast<const telegram_api::phoneCallRequested *>(call->phone_call_.get())->admin_id_);
+    if (!admin_user_id.is_valid()) {
+      LOG(ERROR) << "Receive incoming call from invalid " << admin_user_id;
+      return;
+    }
+  }
 
   auto &info = call_info_[call_id];
 
@@ -540,7 +548,11 @@ void CallManager::set_call_id(CallId call_id, Result<int64> r_server_call_id) {
   }
   auto server_call_id = r_server_call_id.move_as_ok();
   auto &call_info = call_info_[server_call_id];
-  CHECK(!call_info.call_id.is_valid() || call_info.call_id == call_id);
+  if (call_info.call_id.is_valid() && !(call_info.call_id == call_id)) {
+    LOG(ERROR) << "Receive identifier " << server_call_id << " for " << call_id << ", which is already used by "
+               << call_info.call_id;
+    return;
+  }
   call_info.call_id = call_id;
   auto actor = get_call_actor(call_id);
   if (actor.empty()) {

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -75,7 +75,7 @@ void replace_offending_characters(string &str) {
 }
 
 bool clean_input_string(string &str) {
-  constexpr size_t LENGTH_LIMIT = 35000;  // server-side limit
+  constexpr size_t LENGTH_LIMIT = 70000;  // server-side limit
   if (!check_utf8(str)) {
     return false;
   }

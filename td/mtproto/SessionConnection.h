@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -210,6 +210,7 @@ class SessionConnection final
 
   MessageId container_message_id_;
   MessageId main_message_id_;
+  int32 packet_depth_ = 0;
   double created_at_ = 0;
 
   unique_ptr<RawConnection> raw_connection_;

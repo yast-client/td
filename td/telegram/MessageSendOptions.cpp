@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -58,6 +58,10 @@ Result<std::pair<int32, int32>> MessageSendOptions::get_message_schedule_date(
       }
       if (send_date <= G()->unix_time() + 10) {
         return std::make_pair(0, 0);
+      }
+      if (send_date <= (1 << 30)) {
+        // such dates can't be stored in message identifiers
+        return Status::Error(400, "Invalid send date specified");
       }
       if (send_date - G()->unix_time() > 367 * 86400) {
         return Status::Error(400, "Send date is too far in the future");

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -36,7 +36,6 @@ class GetBotRecommendationsQuery final : public Td::ResultHandler {
   }
 
   void send(UserId bot_user_id) {
-
     auto r_bot_input_user = td_->user_manager_->get_input_user(bot_user_id);
     if (r_bot_input_user.is_error()) {
       return on_error(r_bot_input_user.move_as_error());

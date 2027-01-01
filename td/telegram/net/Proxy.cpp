@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -208,6 +208,12 @@ Result<Proxy> Proxy::create_proxy(string server, int port, const td_api::ProxyTy
   switch (proxy_type->get_id()) {
     case td_api::proxyTypeSocks5::ID: {
       auto type = static_cast<const td_api::proxyTypeSocks5 *>(proxy_type);
+      if (type->username_.size() > 255) {
+        return Status::Error(400, "Username is too long");
+      }
+      if (type->password_.size() > 255) {
+        return Status::Error(400, "Password is too long");
+      }
       if (!check_utf8(type->username_)) {
         return Status::Error(400, "Username must be encoded in UTF-8");
       }

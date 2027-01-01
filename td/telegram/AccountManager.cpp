@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -960,6 +960,9 @@ void AccountManager::start_up() {
 }
 
 void AccountManager::timeout_expired() {
+  if (G()->close_flag()) {
+    return;
+  }
   update_unconfirmed_authorization_timeout(true);
   if (unconfirmed_authorizations_ != nullptr) {
     get_active_sessions(Auto());
@@ -1494,6 +1497,8 @@ void AccountManager::on_new_unconfirmed_authorization(bool is_bot, int64 hash, U
     }
     send_update_unconfirmed_session();
     save_unconfirmed_authorizations();
+  } else if (unconfirmed_authorizations_->is_empty()) {
+    unconfirmed_authorizations_ = nullptr;
   }
 }
 
@@ -1539,6 +1544,9 @@ bool AccountManager::delete_expired_unconfirmed_authorizations() {
 }
 
 void AccountManager::update_unconfirmed_authorization_timeout(bool is_external) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (delete_expired_unconfirmed_authorizations() && is_external) {
     send_update_unconfirmed_session();
     save_unconfirmed_authorizations();

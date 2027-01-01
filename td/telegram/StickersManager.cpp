@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1847,6 +1847,9 @@ void StickersManager::load_special_sticker_set_by_type(SpecialStickerSetType typ
 }
 
 void StickersManager::load_special_sticker_set(SpecialStickerSet &sticker_set) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(!td_->auth_manager_->is_bot() || sticker_set.type_ == SpecialStickerSetType::default_topic_icons());
   if (sticker_set.is_being_loaded_) {
     return;
@@ -1904,6 +1907,9 @@ void StickersManager::reload_special_sticker_set_by_type(SpecialStickerSetType t
 }
 
 void StickersManager::reload_special_sticker_set(SpecialStickerSet &sticker_set, int32 hash) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (sticker_set.is_being_reloaded_) {
     return;
   }
@@ -2050,6 +2056,10 @@ bool StickersManager::is_premium_custom_emoji(CustomEmojiId custom_emoji_id, boo
   const Sticker *s = get_sticker(sticker_id);
   CHECK(s != nullptr);
   return s->is_premium_;
+}
+
+bool StickersManager::have_sticker(FileId file_id) const {
+  return get_sticker(file_id) != nullptr;
 }
 
 bool StickersManager::have_sticker(StickerSetId sticker_set_id, int64 sticker_id) {
@@ -3205,6 +3215,9 @@ void StickersManager::reload_featured_sticker_sets(StickerType sticker_type, boo
 }
 
 void StickersManager::reload_old_featured_sticker_sets(StickerType sticker_type, uint32 generation) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (sticker_type != StickerType::Regular) {
     return;
   }
@@ -3239,7 +3252,7 @@ StickerSetId StickersManager::on_get_input_sticker_set(FileId sticker_file_id,
         return search_sticker_set(set->short_name_, false, Auto());
       }
       auto set_id = search_sticker_set(set->short_name_, false, load_data_multipromise_ptr->get_promise());
-      if (!set_id.is_valid()) {
+      if (!set_id.is_valid() && !G()->close_flag()) {
         load_data_multipromise_ptr->add_promise(PromiseCreator::lambda(
             [actor_id = actor_id(this), sticker_file_id, short_name = set->short_name_](Result<Unit> result) {
               if (result.is_ok()) {
@@ -4022,6 +4035,10 @@ void StickersManager::on_get_installed_sticker_sets(StickerType sticker_type,
       LOG_IF(ERROR, sticker_set->is_archived_) << "Receive archived sticker set in getAllStickers";
       LOG_IF(ERROR, sticker_set->sticker_type_ != sticker_type)
           << "Receive sticker set of a wrong type in getAllStickers";
+      if (!sticker_set->is_installed_ || sticker_set->is_archived_) {
+        // the sticker set has already been uninstalled or archived by on_get_sticker_set
+        uninstalled_sticker_sets.erase(set_id);
+      }
     }
     update_sticker_set(sticker_set, "on_get_installed_sticker_sets");
 
@@ -6351,6 +6368,9 @@ void StickersManager::load_custom_emoji_sticker_from_database(CustomEmojiId cust
 }
 
 void StickersManager::on_load_custom_emoji_from_database(CustomEmojiId custom_emoji_id, string value) {
+  if (G()->close_flag()) {
+    return;
+  }
   auto it = custom_emoji_load_queries_.find(custom_emoji_id);
   CHECK(it != custom_emoji_load_queries_.end());
   CHECK(!it->second.empty());
@@ -7026,6 +7046,9 @@ Status StickersManager::on_animated_emoji_message_clicked(string &&emoji, Messag
 void StickersManager::schedule_update_animated_emoji_clicked(const StickerSet *sticker_set, Slice emoji,
                                                              MessageFullId message_full_id,
                                                              vector<std::pair<int, double>> clicks) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (clicks.empty()) {
     return;
   }
@@ -7675,6 +7698,7 @@ vector<StickerSetId> StickersManager::get_attached_sticker_sets(FileId file_id, 
 }
 
 void StickersManager::send_get_attached_stickers_query(FileId file_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto file_view = td_->file_manager_->get_file_view(file_id);
   if (file_view.empty()) {
     return promise.set_error(400, "File not found");
@@ -8243,7 +8267,7 @@ void StickersManager::on_uploaded_sticker_file(FileUploadId file_upload_id, bool
 
   auto message_document = move_tl_object_as<telegram_api::messageMediaDocument>(media);
   auto document_ptr = std::move(message_document->document_);
-  int32 document_id = document_ptr->get_id();
+  int32 document_id = document_ptr == nullptr ? telegram_api::documentEmpty::ID : document_ptr->get_id();
   if (document_id == telegram_api::documentEmpty::ID) {
     td_->file_manager_->delete_partial_remote_location(file_upload_id);
     return promise.set_error(400, "Can't upload sticker file: empty file");
@@ -8769,6 +8793,10 @@ vector<FileId> StickersManager::get_attached_sticker_file_ids(const vector<int32
 
     auto file_view = td_->file_manager_->get_file_view(file_id);
     CHECK(!file_view.empty());
+    if (file_view.is_encrypted()) {
+      // the sticker was copied to a secret chat
+      continue;
+    }
     const auto *full_remote_location = file_view.get_full_remote_location();
     CHECK(full_remote_location != nullptr);
     if (full_remote_location->is_web()) {
@@ -9754,6 +9782,7 @@ void StickersManager::load_language_codes(vector<string> language_codes, string 
 }
 
 void StickersManager::on_get_language_codes(const string &key, Result<vector<string>> &&result) {
+  G()->ignore_result_if_closing(result);
   auto queries_it = load_language_codes_queries_.find(key);
   CHECK(queries_it != load_language_codes_queries_.end());
   CHECK(!queries_it->second.empty());
@@ -9892,6 +9921,7 @@ void StickersManager::load_emoji_keywords(const string &language_code, Promise<U
 
 void StickersManager::on_get_emoji_keywords(
     const string &language_code, Result<telegram_api::object_ptr<telegram_api::emojiKeywordsDifference>> &&result) {
+  G()->ignore_result_if_closing(result);
   auto it = load_emoji_keywords_queries_.find(language_code);
   CHECK(it != load_emoji_keywords_queries_.end());
   auto promises = std::move(it->second);

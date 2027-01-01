@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -758,6 +758,13 @@ TEST(Link, parse_internal_link_part1) {
   parse_internal_link("tg:oauth?token=12345", oauth("tg://oauth?token=12345"));
   parse_internal_link("tg:oauth?token=%312345&startapp=1231", oauth("tg://oauth?token=12345"));
   parse_internal_link("tg:oauth?token=", unknown_deep_link("tg://oauth?token="));
+
+  parse_internal_link("t.me/oauth?startapp=12345", oauth("tg://resolve?domain=oauth&startapp=12345"));
+  parse_internal_link("https://t.me/oauth/?startapp=%312345&token=asd#hash",
+                      oauth("tg://resolve?domain=oauth&startapp=12345"));
+  parse_internal_link("https://oauth.t.me/?startapp=12345", oauth("tg://resolve?domain=oauth&startapp=12345"));
+  parse_internal_link("t.me/oauth?startapp=", main_web_app("oauth", "", false, false));
+  parse_internal_link("t.me/oauth", public_chat("oauth"));
 
   parse_internal_link("tg:contact?token=1", user_token("1"));
   parse_internal_link("tg:contact?token=123456", user_token("123456"));

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -192,7 +192,7 @@ class UpdateCommunityNotifySettingsQuery final : public Td::ResultHandler {
   void on_error(Status status) final {
     LOG(INFO) << "Receive error for UpdateCommunityNotifySettingsQuery: " << status;
     // trying to repair notification settings for the community
-    td_->create_handler<GetCommunityNotifySettingsQuery>(Promise<Unit>())->send(community_id_);
+    td_->community_manager_->reload_community_notification_settings(community_id_);
     promise_.set_error(std::move(status));
   }
 };
@@ -1870,14 +1870,16 @@ void CommunityManager::update_community_notification_settings(Community *c, Comm
       get_community_full_force(community_id, true, "update_community_notification_settings") == nullptr) {
     // the list of community chats is needed to apply the new settings
     auto &pending_settings = pending_community_notification_settings_[community_id];
-    if (pending_settings == nullptr) {
+    bool need_reload = pending_settings == nullptr;
+    pending_settings = make_unique<DialogNotificationSettings>(std::move(new_settings));
+    if (need_reload) {
+      // the promise can be set synchronously, so the settings must be already saved
       reload_community_full(
           community_id, PromiseCreator::lambda([actor_id = actor_id(this), community_id](Result<Unit> &&) {
             send_closure(actor_id, &CommunityManager::on_reload_community_full_for_notification_settings, community_id);
           }),
           "update_community_notification_settings");
     }
-    pending_settings = make_unique<DialogNotificationSettings>(std::move(new_settings));
     return;
   }
 
@@ -1939,6 +1941,9 @@ void CommunityManager::schedule_community_unmute(CommunityId community_id, bool 
 }
 
 void CommunityManager::on_community_unmute(CommunityId community_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (td_->auth_manager_->is_bot()) {
     // just in case
     return;
@@ -1976,22 +1981,32 @@ const DialogNotificationSettings *CommunityManager::get_community_notification_s
     return nullptr;
   }
   if (!c->notification_settings.is_synchronized) {
-    if (load_community_from_database_queries_.count(community_id) == 0 &&
-        get_community_notification_settings_queries_.insert(community_id).second) {
-      td_->create_handler<GetCommunityNotifySettingsQuery>(
-             PromiseCreator::lambda([actor_id = actor_id(this), community_id](Result<Unit> &&result) {
-               if (result.is_error()) {
-                 send_closure(actor_id, &CommunityManager::on_get_community_notification_settings_error, community_id);
-               }
-             }))
-          ->send(community_id);
-    }
+    reload_community_notification_settings(community_id);
     return nullptr;
   }
   return &c->notification_settings;
 }
 
-void CommunityManager::on_get_community_notification_settings_error(CommunityId community_id) {
+void CommunityManager::reload_community_notification_settings(CommunityId community_id) {
+  if (G()->close_flag()) {
+    return;
+  }
+  if (load_community_from_database_queries_.count(community_id) != 0 ||
+      pending_community_notification_settings_.count(community_id) != 0 ||
+      !get_community_notification_settings_queries_.insert(community_id).second) {
+    return;
+  }
+  td_->create_handler<GetCommunityNotifySettingsQuery>(
+         PromiseCreator::lambda([actor_id = actor_id(this), community_id](Result<Unit> &&) {
+           send_closure(actor_id, &CommunityManager::on_reload_community_notification_settings, community_id);
+         }))
+      ->send(community_id);
+}
+
+void CommunityManager::on_reload_community_notification_settings(CommunityId community_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   get_community_notification_settings_queries_.erase(community_id);
 }
 

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -196,6 +196,7 @@ void TimeZoneManager::load_time_zones() {
   if (status.is_error()) {
     LOG(ERROR) << "Failed to parse time zones from binlog: " << status;
     time_zones_ = TimeZoneList();
+    time_zones_.is_loaded_ = true;
   }
 }
 

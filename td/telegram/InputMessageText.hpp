@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -25,6 +25,7 @@ void store(const InputMessageText &input_message_text, StorerT &storer) {
   STORE_FLAG(input_message_text.force_large_media);
   STORE_FLAG(has_web_page_url);
   STORE_FLAG(has_empty_text);
+  STORE_FLAG(input_message_text.show_above_text);
   END_STORE_FLAGS();
   if (!has_empty_text) {
     store(input_message_text.text, storer);
@@ -45,6 +46,7 @@ void parse(InputMessageText &input_message_text, ParserT &parser) {
   PARSE_FLAG(input_message_text.force_large_media);
   PARSE_FLAG(has_web_page_url);
   PARSE_FLAG(has_empty_text);
+  PARSE_FLAG(input_message_text.show_above_text);
   END_PARSE_FLAGS();
   if (!has_empty_text) {
     parse(input_message_text.text, parser);

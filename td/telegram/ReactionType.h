@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -34,13 +34,14 @@ class ReactionType {
  public:
   ReactionType() = default;
 
-  explicit ReactionType(string &&emoji);
-
   explicit ReactionType(const telegram_api::object_ptr<telegram_api::Reaction> &reaction);
 
   explicit ReactionType(const td_api::object_ptr<td_api::ReactionType> &type);
 
   static ReactionType paid();
+
+  // the string must be received from get_string()
+  static ReactionType from_string(string &&reaction);
 
   static vector<ReactionType> get_reaction_types(
       const vector<telegram_api::object_ptr<telegram_api::Reaction>> &reactions);

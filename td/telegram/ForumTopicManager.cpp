@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1135,7 +1135,24 @@ void ForumTopicManager::on_delete_forum_topic(DialogId dialog_id, ForumTopicId f
 }
 
 void ForumTopicManager::delete_all_dialog_topics(DialogId dialog_id) {
-  dialog_topics_.erase(dialog_id);
+  // deleted_topic_ids_ must be kept, because scheduled messages from the deleted topics can still be loaded
+  auto *dialog_topics = get_dialog_topics(dialog_id);
+  if (dialog_topics != nullptr) {
+    vector<ForumTopicId> deleted_topic_ids;
+    dialog_topics->topics_.foreach([&](const ForumTopicId &forum_topic_id, unique_ptr<Topic> &topic) {
+      if (topic->message_count_ == 0) {
+        deleted_topic_ids.push_back(forum_topic_id);
+      } else {
+        // scheduled messages aren't deleted, so their number must be kept
+        auto message_count = topic->message_count_;
+        topic = make_unique<Topic>();
+        topic->message_count_ = message_count;
+      }
+    });
+    for (auto forum_topic_id : deleted_topic_ids) {
+      dialog_topics->topics_.erase(forum_topic_id);
+    }
+  }
 
   auto message_thread_db = G()->td_db()->get_message_thread_db_async();
   if (message_thread_db == nullptr) {
@@ -1560,6 +1577,9 @@ void ForumTopicManager::on_topic_poll_vote_count_changed(DialogId dialog_id, For
 }
 
 void ForumTopicManager::repair_topic_unread_mention_count(DialogId dialog_id, ForumTopicId forum_topic_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   // no need to repair mention count in private chats with bots
   if (is_forum(dialog_id, false).is_error() || can_be_forum_topic_id(forum_topic_id).is_error()) {
     return;
@@ -1579,6 +1599,9 @@ void ForumTopicManager::repair_topic_unread_reaction_count(DialogId dialog_id, F
 }
 
 void ForumTopicManager::repair_topic_unread_poll_vote_count(DialogId dialog_id, ForumTopicId forum_topic_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   // no need to repair unread vote count in private chats with bots
   if (is_forum(dialog_id, false).is_error() || can_be_forum_topic_id(forum_topic_id).is_error()) {
     return;

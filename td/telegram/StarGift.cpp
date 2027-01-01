@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -251,7 +251,9 @@ static bool can_be_ton_wallet_card_background(Slice slug) {
   if (pos != Slice::npos) {
     slug = slug.substr(0, pos);
   }
-  return td::contains(full_split(G()->get_option_string("ton_wallet_card_background_gifts"), '\xFF'), slug);
+  auto gift_names = G()->get_option_string("ton_wallet_card_background_gifts");
+  auto delimiter = gift_names.find('\xFF') != string::npos ? '\xFF' : '\x01';
+  return td::contains(full_split(gift_names, delimiter), slug);
 }
 
 td_api::object_ptr<td_api::upgradedGift> StarGift::get_upgraded_gift_object(Td *td) const {

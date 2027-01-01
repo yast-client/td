@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -717,7 +717,9 @@ void AttachMenuManager::reload_attach_menu_bot(UserId user_id, Promise<Unit> &&p
 void AttachMenuManager::on_get_attach_menu_bot(
     UserId user_id, Result<telegram_api::object_ptr<telegram_api::attachMenuBotsBot>> &&result,
     Promise<td_api::object_ptr<td_api::attachmentMenuBot>> &&promise) {
-  TRY_STATUS_PROMISE(promise, G()->close_status());
+  if (!is_active()) {
+    return promise.set_error(Global::request_aborted_error());
+  }
   TRY_RESULT_PROMISE(promise, bot, std::move(result));
 
   td_->user_manager_->on_get_users(std::move(bot->users_), "on_get_attach_menu_bot");

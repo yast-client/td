@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -138,7 +138,11 @@ class GetUpdatesStateQuery final : public Td::ResultHandler {
   }
 
   void send() {
-    send_query(G()->net_query_creator().create(telegram_api::updates_getState()));
+    // chats must be requested after the state, because updates preceding the state are ignored
+    auto chain_ids = td_->updates_manager_->get_init_state_chain_ids();
+    chain_ids.push_back(FolderId::main());
+    chain_ids.push_back(FolderId::archive());
+    send_query(G()->net_query_creator().create(telegram_api::updates_getState(), std::move(chain_ids)));
   }
 
   void on_result(BufferSlice packet) final {
@@ -321,6 +325,9 @@ void UpdatesManager::hangup_shared() {
 }
 
 void UpdatesManager::hangup() {
+  // save pending PTS and QTS, so the same updates will not be received again after restart
+  timeout_expired();
+
   pending_pts_updates_.clear();
   postponed_pts_updates_.clear();
   postponed_updates_.clear();
@@ -607,6 +614,8 @@ void UpdatesManager::save_pts(int32 pts) {
         set_timeout_in(delay);
       }
     }
+  } else {
+    pending_pts_ = 0;
   }
 }
 
@@ -624,6 +633,8 @@ void UpdatesManager::save_qts(int32 qts) {
         set_timeout_in(delay);
       }
     }
+  } else {
+    pending_qts_ = 0;
   }
 }
 
@@ -1376,10 +1387,18 @@ void UpdatesManager::schedule_get_difference(const char *source) {
 }
 
 void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source) {
+  if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
+    return;
+  }
   CHECK(state != nullptr);
 
   VLOG(get_difference) << "Receive " << oneline(to_string(state)) << " from " << source;
   // TODO use state->unread_count;
+
+  if (state->pts_ == std::numeric_limits<int32>::max()) {
+    LOG(ERROR) << "Receive maximum PTS from " << source;
+    state->pts_--;  // the maximum PTS is used to restore the right PTS
+  }
 
   if (get_pts() == std::numeric_limits<int32>::max()) {
     LOG(WARNING) << "Restore PTS to " << state->pts_;
@@ -1922,6 +1941,13 @@ void UpdatesManager::init_state() {
   get_difference("init_state");
 }
 
+vector<ChainId> UpdatesManager::get_init_state_chain_ids() const {
+  if (get_pts() != -1) {
+    return {};
+  }
+  return {{"init_state"}};
+}
+
 uint64 UpdatesManager::get_most_unused_auth_key_id() {
   uint64 min_auth_key_id = 0;
   double min_time = Time::now();
@@ -1996,6 +2022,7 @@ void UpdatesManager::process_get_difference_updates(
   VLOG(get_difference) << "In get difference receive " << new_messages.size() << " messages, "
                        << new_encrypted_messages.size() << " encrypted messages and " << other_updates.size()
                        << " other updates";
+  FlatHashMap<DialogId, FolderId, DialogIdHash> dialog_folder_ids;
   for (auto &update : other_updates) {
     auto constructor_id = update->get_id();
     if (constructor_id == telegram_api::updateMessageID::ID) {
@@ -2027,6 +2054,12 @@ void UpdatesManager::process_get_difference_updates(
         update_folder_peers->pts_count_ = 0;
       }
       update_folder_peers->pts_ = 0;
+      for (const auto &folder_peer : update_folder_peers->folder_peers_) {
+        DialogId dialog_id(folder_peer->peer_);
+        if (dialog_id.is_valid()) {
+          dialog_folder_ids[dialog_id] = FolderId(folder_peer->folder_id_);
+        }
+      }
       on_update(std::move(update_folder_peers), Promise<Unit>());
       CHECK(!running_get_difference_);
     }
@@ -2070,6 +2103,12 @@ void UpdatesManager::process_get_difference_updates(
   }
 
   process_updates(std::move(other_updates), true, Promise<Unit>());
+
+  for (const auto &dialog_folder_id : dialog_folder_ids) {
+    // the chats could be added to a chat list only by the new messages or
+    // could be returned to the old folder by an older update with the folder identifier
+    td_->messages_manager_->on_update_dialog_folder_id(dialog_folder_id.first, dialog_folder_id.second);
+  }
 }
 
 void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Difference> &&difference_ptr) {
@@ -2145,7 +2184,9 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
     }
     case telegram_api::updates_differenceSlice::ID: {
       auto difference = move_tl_object_as<telegram_api::updates_differenceSlice>(difference_ptr);
-      bool is_pts_changed = have_update_pts_changed(difference->other_updates_);
+      // updatePtsChanged is ignored if PTS is already 1
+      bool is_pts_changed = have_update_pts_changed(difference->other_updates_) &&
+                            (get_pts() != 1 || td_->option_manager_->get_option_integer("session_count") <= 1);
       if (difference->intermediate_state_->pts_ >= get_pts() && get_pts() != std::numeric_limits<int32>::max() &&
           difference->intermediate_state_->date_ >= date_ && difference->intermediate_state_->qts_ == get_qts() &&
           !is_pts_changed) {
@@ -2210,6 +2251,10 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
       }
       // TODO
       auto difference = move_tl_object_as<telegram_api::updates_differenceTooLong>(difference_ptr);
+      if (difference->pts_ == std::numeric_limits<int32>::max()) {
+        LOG(ERROR) << "Receive maximum PTS in differenceTooLong";
+        difference->pts_--;  // the maximum PTS is used to restore the right PTS
+      }
       set_pts(difference->pts_, "differenceTooLong").set_value(Unit());
       get_difference("on updates_differenceTooLong");
       break;
@@ -2308,6 +2353,9 @@ void UpdatesManager::on_get_pts_update(int32 pts,
 }
 
 void UpdatesManager::confirm_pts_qts(int32 qts) {
+  if (G()->close_flag()) {
+    return;
+  }
   int32 pts = get_pts();
   if (pts < 0) {
     pts = 0;
@@ -2433,6 +2481,9 @@ void UpdatesManager::try_reload_data_static(void *td) {
 }
 
 void UpdatesManager::try_reload_data() {
+  if (G()->close_flag()) {
+    return;
+  }
   if (!td_->auth_manager_->is_authorized() || td_->auth_manager_->is_bot() || running_get_difference_ ||
       !td_->online_manager_->is_online() || td_->sim_binding_manager_->is_restricted()) {
     return;
@@ -2544,6 +2595,9 @@ void UpdatesManager::try_reload_often_data_static(void *td) {
 }
 
 void UpdatesManager::try_reload_often_data() {
+  if (G()->close_flag()) {
+    return;
+  }
   if (!td_->auth_manager_->is_authorized() || td_->auth_manager_->is_bot() || running_get_difference_ ||
       !td_->online_manager_->is_online() || td_->sim_binding_manager_->is_restricted()) {
     return;
@@ -4194,17 +4248,29 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateMessageReaction
 }
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateRecentReactions> update, Promise<Unit> &&promise) {
-  td_->reaction_manager_->reload_reaction_list(ReactionListType::Recent, "updateRecentReactions");
+  if (td_->auth_manager_->is_bot()) {
+    LOG(ERROR) << "Receive updateRecentReactions by a bot";
+  } else {
+    td_->reaction_manager_->reload_reaction_list(ReactionListType::Recent, "updateRecentReactions");
+  }
   promise.set_value(Unit());
 }
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateSavedReactionTags> update, Promise<Unit> &&promise) {
-  td_->reaction_manager_->on_update_saved_reaction_tags(Promise<Unit>());
+  if (td_->auth_manager_->is_bot()) {
+    LOG(ERROR) << "Receive updateSavedReactionTags by a bot";
+  } else {
+    td_->reaction_manager_->on_update_saved_reaction_tags(Promise<Unit>());
+  }
   promise.set_value(Unit());
 }
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updatePaidReactionPrivacy> update, Promise<Unit> &&promise) {
-  td_->reaction_manager_->on_update_default_paid_reaction_type(PaidReactionType(td_, update->private_));
+  if (td_->auth_manager_->is_bot()) {
+    LOG(ERROR) << "Receive updatePaidReactionPrivacy by a bot";
+  } else {
+    td_->reaction_manager_->on_update_default_paid_reaction_type(PaidReactionType(td_, update->private_));
+  }
   promise.set_value(Unit());
 }
 
@@ -4218,15 +4284,18 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateWebViewResultSe
 }
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateFolderPeers> update, Promise<Unit> &&promise) {
-  for (auto &folder_peer : update->folder_peers_) {
-    DialogId dialog_id(folder_peer->peer_);
-    FolderId folder_id(folder_peer->folder_id_);
-    td_->messages_manager_->on_update_dialog_folder_id(dialog_id, folder_id);
+  auto pts = update->pts_;
+  auto pts_count = update->pts_count_;
+  if (pts > 0 && pts_count > 0) {
+    // the update must be applied in the correct order, because updateReadHistoryInbox also contains folder identifier
+    return add_pending_pts_update(std::move(update), pts, pts_count, Time::now(), std::move(promise),
+                                  "updateFolderPeers");
   }
 
-  if (update->pts_ > 0) {
-    add_pending_pts_update(make_tl_object<dummyUpdate>(), update->pts_, update->pts_count_, Time::now(),
-                           Promise<Unit>(), "updateFolderPeers");
+  td_->messages_manager_->on_update_folder_peers(std::move(update->folder_peers_));
+  if (pts > 0) {
+    add_pending_pts_update(make_tl_object<dummyUpdate>(), pts, pts_count, Time::now(), Promise<Unit>(),
+                           "updateFolderPeers");
   }
   promise.set_value(Unit());
 }
@@ -4271,6 +4340,7 @@ bool UpdatesManager::check_pts_update(const tl_object_ptr<telegram_api::Update> 
     case updateSentMessage::ID:
     case telegram_api::updateReadMessagesContents::ID:
     case telegram_api::updateDeleteMessages::ID:
+    case telegram_api::updateFolderPeers::ID:
       return true;
     case telegram_api::updateNewMessage::ID: {
       auto update_new_message = static_cast<const telegram_api::updateNewMessage *>(update.get());
@@ -4740,7 +4810,11 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateEncryptedMessag
 }
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updatePrivacy> update, Promise<Unit> &&promise) {
-  td_->privacy_manager_->on_update_privacy(std::move(update));
+  if (td_->auth_manager_->is_bot()) {
+    LOG(ERROR) << "Receive updatePrivacy by a bot";
+  } else {
+    td_->privacy_manager_->on_update_privacy(std::move(update));
+  }
   promise.set_value(Unit());
 }
 
@@ -4973,6 +5047,10 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateDeleteScheduled
   if (!td_->auth_manager_->is_bot()) {
     for (auto message_id : update->sent_messages_) {
       auto message_full_id = MessageFullId{dialog_id, MessageId(ServerMessageId(message_id))};
+      if (!message_full_id.get_message_id().is_valid()) {
+        LOG(ERROR) << "Receive sent scheduled " << message_full_id;
+        continue;
+      }
       td_->messages_manager_->wait_message_add(
           message_full_id, PromiseCreator::lambda([message_full_id](Result<Unit> &&result) {
             if (result.is_ok() && !G()->close_flag()) {

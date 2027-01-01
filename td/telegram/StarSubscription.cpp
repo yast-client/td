@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -41,9 +41,8 @@ td_api::object_ptr<td_api::starSubscription> StarSubscription::get_star_subscrip
         LOG(ERROR) << "Receive subscription with invalid invoice " << invoice_slug_;
         r_invoice_link = string();
       }
-      type = td_api::make_object<td_api::starSubscriptionTypeBot>(is_bot_canceled_, title_,
-                                                                  get_photo_object(td->file_manager_.get(), photo_),
-                                                                  r_invoice_link.move_as_ok());
+      type = td_api::make_object<td_api::starSubscriptionTypeBot>(
+          is_bot_canceled_, title_, get_photo_object(td->file_manager_.get(), photo_), r_invoice_link.move_as_ok());
       break;
     }
     case DialogType::Channel:

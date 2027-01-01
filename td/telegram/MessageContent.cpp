@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -10753,7 +10753,7 @@ unique_ptr<MessageContent> get_message_content(Td *td, FormattedText message_tex
         }
       }
       if (channel_ids.empty() || media->quantity_ <= 0 || (media->months_ <= 0 && media->stars_ <= 0) ||
-          media->until_date_ < 0) {
+          media->until_date_ <= 0) {
         if (message_date >= 1700000000) {  // approximate release date
           LOG(ERROR) << "Receive " << to_string(media);
         }
@@ -11440,6 +11440,10 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
     case telegram_api::messageActionPaymentSentMe::ID: {
       auto action = telegram_api::move_object_as<telegram_api::messageActionPaymentSentMe>(action_ptr);
       // ignore replied_message_info
+      if (action->charge_->id_.empty() && action->charge_->provider_charge_id_.empty()) {
+        LOG(ERROR) << "Receive successful payment message without charge identifiers in " << owner_dialog_id;
+        break;
+      }
       if (action->total_amount_ <= 0 || !check_currency_amount(action->total_amount_)) {
         LOG(ERROR) << "Receive invalid total amount " << action->total_amount_;
         action->total_amount_ = 0;
@@ -11669,9 +11673,6 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
           LOG(ERROR) << "Receive invalid " << oneline(to_string(action));
           break;
         }
-        if (dialog_id.get_type() != DialogType::User) {
-          td->dialog_manager_->force_create_dialog(dialog_id, "messageActionGiftCode", true);
-        }
       }
       auto text = get_formatted_text(td->user_manager_.get(), std::move(action->message_), true, false,
                                      "messageActionGiftCode");
@@ -11757,7 +11758,6 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
         LOG(ERROR) << "Receive invalid " << oneline(to_string(action));
         break;
       }
-      td->dialog_manager_->force_create_dialog(boosted_dialog_id, "messageActionPrizeStars", true);
       return td::make_unique<MessagePrizeStars>(
           StarManager::get_star_count(action->stars_), std::move(action->transaction_id_), boosted_dialog_id,
           MessageId(ServerMessageId(action->giveaway_msg_id_)), action->unclaimed_);
@@ -11870,9 +11870,7 @@ unique_ptr<MessageContent> get_action_message_content(Td *td, tl_object_ptr<tele
           LOG(ERROR) << "Receive invalid " << dialog_id;
           continue;
         }
-        if (dialog_id.get_type() != DialogType::User) {
-          td->dialog_manager_->force_create_dialog(dialog_id, "messageActionConferenceCall", true);
-        }
+        other_participant_dialog_ids.push_back(dialog_id);
       }
       return td::make_unique<MessageConferenceCall>(action->call_id_, max(0, action->duration_),
                                                     std::move(other_participant_dialog_ids), action->active_,
@@ -13244,6 +13242,14 @@ static void set_message_content_has_spoiler(MessageContent *content, bool has_sp
   }
 }
 
+// a photo can't be replaced with a document and vice versa in a poll or in a rich message
+static bool can_replace_uploaded_message_content(const MessageContent *old_content, const MessageContent *new_content) {
+  auto old_content_type = old_content->get_type();
+  auto new_content_type = new_content->get_type();
+  return can_be_uploaded_message_content(new_content_type) &&
+         (old_content_type == MessageContentType::Photo) == (new_content_type == MessageContentType::Photo);
+}
+
 unique_ptr<MessageContent> get_uploaded_message_content(
     Td *td, const MessageContent *old_content, int32 media_pos,
     telegram_api::object_ptr<telegram_api::MessageMedia> &&media_ptr, DialogId owner_dialog_id, int32 message_date,
@@ -13277,6 +13283,10 @@ unique_ptr<MessageContent> get_uploaded_message_content(
         auto &content =
             td->poll_manager_->get_individual_message_content(poll->poll_id, poll->attached_media, media_pos);
         CHECK(content != nullptr);
+        if (!can_replace_uploaded_message_content(content.get(), new_content.get())) {
+          LOG(ERROR) << "Receive " << new_content->get_type() << " instead of " << content->get_type();
+          return nullptr;
+        }
         if (content->get_type() == new_content->get_type()) {
           merge_message_contents(td, content.get(), new_content.get(), false, owner_dialog_id, true, is_content_changed,
                                  need_update);
@@ -13295,6 +13305,10 @@ unique_ptr<MessageContent> get_uploaded_message_content(
                                                message_date, false, UserId(), nullptr, nullptr, source);
         auto &content = rich_text->rich_message.get_individual_message_content(media_pos);
         CHECK(content != nullptr);
+        if (!can_replace_uploaded_message_content(content.get(), new_content.get())) {
+          LOG(ERROR) << "Receive " << new_content->get_type() << " instead of " << content->get_type();
+          return nullptr;
+        }
         if (content->get_type() == new_content->get_type()) {
           merge_message_contents(td, content.get(), new_content.get(), false, owner_dialog_id, true, is_content_changed,
                                  need_update);
@@ -13312,6 +13326,10 @@ unique_ptr<MessageContent> get_uploaded_message_content(
   auto has_spoiler = get_message_content_has_spoiler(old_content);
   auto content = get_message_content(td, caption == nullptr ? FormattedText() : *caption, nullptr, std::move(media_ptr),
                                      owner_dialog_id, message_date, false, UserId(), nullptr, nullptr, source);
+  if (!can_be_uploaded_message_content(content->get_type())) {
+    LOG(ERROR) << "Receive " << content->get_type() << " instead of " << old_content->get_type();
+    return nullptr;
+  }
   set_message_content_has_spoiler(content.get(), has_spoiler);
   return content;
 }

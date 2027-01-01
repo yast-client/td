@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1227,6 +1227,7 @@ static bool has_full_non_web_remote_location(const FileManager *file_manager, Fi
 
 void BusinessConnectionManager::do_send_message(unique_ptr<PendingMessage> &&message,
                                                 Promise<td_api::object_ptr<td_api::businessMessage>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   LOG(INFO) << "Send business message to " << message->dialog_id_;
 
   auto is_edit = message->message_id_ != MessageId();
@@ -1498,6 +1499,10 @@ void BusinessConnectionManager::complete_upload_media(unique_ptr<PendingMessage>
   auto new_content = get_uploaded_message_content(td_, old_content.get(), -1, std::move(media),
                                                   td_->dialog_manager_->get_my_dialog_id(), G()->unix_time(),
                                                   is_content_changed, need_update, "complete_upload_media");
+  if (new_content == nullptr) {
+    send_closure_later(G()->file_manager(), &FileManager::cancel_upload, message->file_upload_id_);
+    return promise.set_error(400, "Failed to upload file");
+  }
   merge_and_compare_message_contents(td_, old_content.get(), new_content.get(), false, DialogId(), true,
                                      {message->file_upload_id_}, MessageSelfDestructType(), 0.0, nullptr,
                                      is_content_changed, need_update);

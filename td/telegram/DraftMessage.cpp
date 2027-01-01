@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -46,8 +46,8 @@ class DraftMessageContentVideoNote final : public DraftMessageContent {
   }
 
   td_api::object_ptr<td_api::DraftMessageContent> get_draft_message_content_object() const final {
-    return td_api::make_object<td_api::draftMessageContentVideoNote>(check_utf8(path_) ? path_ : string(), duration_, length_,
-                                                                     ttl_.get_message_self_destruct_type_object());
+    return td_api::make_object<td_api::draftMessageContentVideoNote>(
+        check_utf8(path_) ? path_ : string(), duration_, length_, ttl_.get_message_self_destruct_type_object());
   }
 
   template <class StorerT>
@@ -121,8 +121,8 @@ class DraftMessageContentVoiceNote final : public DraftMessageContent {
   }
 
   td_api::object_ptr<td_api::DraftMessageContent> get_draft_message_content_object() const final {
-    return td_api::make_object<td_api::draftMessageContentVoiceNote>(check_utf8(path_) ? path_ : string(), duration_, waveform_,
-                                                                     ttl_.get_message_self_destruct_type_object());
+    return td_api::make_object<td_api::draftMessageContentVoiceNote>(
+        check_utf8(path_) ? path_ : string(), duration_, waveform_, ttl_.get_message_self_destruct_type_object());
   }
 
   template <class StorerT>
@@ -337,6 +337,10 @@ td_api::object_ptr<td_api::draftMessage> DraftMessage::get_draft_message_object(
 DraftMessage::DraftMessage(Td *td, telegram_api::object_ptr<telegram_api::draftMessage> &&draft_message) {
   CHECK(draft_message != nullptr);
   date_ = draft_message->date_;
+  if (date_ <= 0) {
+    LOG(ERROR) << "Receive wrong draft message date " << date_;
+    date_ = 1;
+  }
   message_input_reply_to_ = MessageInputReplyTo(td, std::move(draft_message->reply_to_));
   if (draft_message->rich_message_ != nullptr) {
     rich_message_content_ =

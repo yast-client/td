@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -124,6 +124,11 @@ void DialogActionManager::on_active_dialog_action_timeout_callback(void *dialog_
 void DialogActionManager::on_dialog_action(DialogId dialog_id, MessageId top_thread_message_id,
                                            DialogId typing_dialog_id, DialogAction action, int32 date,
                                            MessageContentType message_content_type) {
+  if (top_thread_message_id != MessageId() && !top_thread_message_id.is_valid()) {
+    LOG(ERROR) << "Ignore " << action << " in the message thread of " << top_thread_message_id;
+    return;
+  }
+
   {
     auto info = action.get_stop_draft_info();
     if (info.random_id_ != 0) {
@@ -143,10 +148,6 @@ void DialogActionManager::on_dialog_action(DialogId dialog_id, MessageId top_thr
   if (td_->auth_manager_->is_bot() || !typing_dialog_id.is_valid()) {
     return;
   }
-  if (top_thread_message_id != MessageId() && !top_thread_message_id.is_valid()) {
-    LOG(ERROR) << "Ignore " << action << " in the message thread of " << top_thread_message_id;
-    return;
-  }
 
   auto dialog_type = dialog_id.get_type();
   if (action == DialogAction::get_speaking_action()) {
@@ -157,7 +158,9 @@ void DialogActionManager::on_dialog_action(DialogId dialog_id, MessageId top_thr
     return td_->messages_manager_->on_dialog_speaking_action(dialog_id, typing_dialog_id, date);
   }
 
-  if (td_->dialog_manager_->is_broadcast_channel(dialog_id)) {
+  if (td_->dialog_manager_->is_broadcast_channel(dialog_id) &&
+      (action != DialogAction() || message_content_type != MessageContentType::None)) {
+    // only cancellation of the actions received before the chat became a channel is allowed
     return;
   }
   if (!td_->messages_manager_->have_dialog(dialog_id)) {
@@ -352,12 +355,16 @@ void DialogActionManager::send_update_chat_action(DialogId dialog_id, MessageId 
 void DialogActionManager::send_dialog_action(DialogId dialog_id, MessageTopic message_topic,
                                              BusinessConnectionId business_connection_id, DialogAction action,
                                              Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   bool as_business = business_connection_id.is_valid();
   if (as_business) {
     TRY_STATUS_PROMISE(promise,
                        td_->business_connection_manager_->check_business_connection(business_connection_id, dialog_id));
   } else if (!td_->dialog_manager_->have_dialog_force(dialog_id, "send_dialog_action")) {
     return promise.set_error(400, "Chat not found");
+  }
+  if (dialog_id.get_type() == DialogType::SecretChat && !message_topic.is_empty()) {
+    return promise.set_error(400, "Chat is not a forum");
   }
 
   if (!as_business && td_->dialog_manager_->is_monoforum_channel(dialog_id)) {
@@ -455,6 +462,9 @@ void DialogActionManager::after_set_typing_query(DialogId dialog_id, int32 gener
 }
 
 void DialogActionManager::on_active_dialog_action_timeout(DialogId dialog_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   LOG(DEBUG) << "Receive active dialog action timeout in " << dialog_id;
   auto actions_it = active_dialog_actions_.find(dialog_id);
   if (actions_it == active_dialog_actions_.end()) {

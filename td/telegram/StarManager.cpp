@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -786,8 +786,10 @@ class GetStarsTransactionsQuery final : public Td::ResultHandler {
       if (!file_ids.empty()) {
         auto file_source_id =
             td_->star_manager_->get_star_transaction_file_source_id(dialog_id_, transaction->id_, is_refund);
-        for (auto file_id : file_ids) {
-          td_->file_manager_->add_file_source(file_id, file_source_id, "GetStarsTransactionsQuery");
+        if (file_source_id.is_valid()) {
+          for (auto file_id : file_ids) {
+            td_->file_manager_->add_file_source(file_id, file_source_id, "GetStarsTransactionsQuery");
+          }
         }
       }
       transactions.push_back(std::move(star_transaction));
@@ -942,6 +944,7 @@ class GetTonTransactionsQuery final : public Td::ResultHandler {
                       user_id_object, gift.get_upgraded_gift_object(td_));
                 } else if (transaction->starref_commission_permille_ > 0 &&
                            transaction->starref_commission_permille_ < 1000 &&
+                           transaction->starref_amount_ != nullptr &&
                            transaction->starref_amount_->get_id() == telegram_api::starsTonAmount::ID) {
                   SCOPE_EXIT {
                     transaction->starref_peer_ = nullptr;  // ignore

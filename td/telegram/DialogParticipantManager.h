@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -290,6 +290,8 @@ class DialogParticipantManager final : public Actor {
                                                 const DialogParticipantStatus &old_status);
 
   const DialogAdministrator *get_dialog_administrator(DialogId dialog_id, UserId user_id) const;
+
+  Status can_set_dialog_participant_rank(DialogId dialog_id, UserId user_id) const;
 
   void speculative_update_dialog_administrator_rank(DialogId dialog_id, UserId user_id, const string &old_rank,
                                                     const string &new_rank);

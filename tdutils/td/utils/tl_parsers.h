@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -23,6 +23,7 @@ class TlParser {
   size_t data_len = 0;
   size_t left_len = 0;
   size_t error_pos = std::numeric_limits<size_t>::max();
+  int32 object_depth = 0;
   string error;
 
   alignas(4) static const unsigned char empty_data[sizeof(UInt512)];
@@ -51,6 +52,17 @@ class TlParser {
       return Status::OK();
     }
     return Status::Error(PSLICE() << error << " at " << error_pos);
+  }
+
+  void enter_object() {
+    static constexpr int32 MAX_OBJECT_DEPTH = 200;  // limits stack size needed for nested objects
+    if (unlikely(++object_depth > MAX_OBJECT_DEPTH)) {
+      set_error("Too deep nesting of objects");
+    }
+  }
+
+  void leave_object() {
+    object_depth--;
   }
 
   void check_len(const size_t len) {

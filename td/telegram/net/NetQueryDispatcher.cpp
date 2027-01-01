@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -59,6 +59,13 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
   if (check_stop_flag(net_query)) {
     return;
   }
+  // MTProto packets must be smaller than 1 << 24 bytes; 1 MB is reserved for other queries and service messages
+  // in the same container, headers and padding
+  constexpr size_t MAX_QUERY_SIZE = 15 << 20;
+  if (!net_query->is_ready() && net_query->query().size() > MAX_QUERY_SIZE) {
+    net_query->set_error(Status::Error(400, "Request is too big"));
+    return complete_net_query(std::move(net_query));
+  }
   if (false && G()->get_option_boolean("test_flood_wait")) {
     net_query->set_error(Status::Error(429, "Too Many Requests: retry after 10"));
     return complete_net_query(std::move(net_query));
@@ -99,7 +106,9 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
     } else if (code == NetQuery::Resend) {
       net_query->resend();
     } else if ((message == "SIM_BIND_REQUIRED" || message == "FROZEN_METHOD_INVALID") &&
-               is_bot_.load(std::memory_order_relaxed)) {
+               (is_bot_.load(std::memory_order_relaxed) ||
+                net_query->tl_constructor() == telegram_api::auth_logOut::ID)) {
+      // the query must not be held
       if (code == 420) {
         net_query->set_error(Status::Error(406, message));
       }

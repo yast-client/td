@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -356,6 +356,10 @@ Document DocumentsManager::on_get_document(RemoteDocument remote_document, Dialo
 
   auto fix_tgs_sticker_type = [&] {
     if (mime_type != "application/x-tgsticker") {
+      return;
+    }
+    if (document_subtype == Subtype::Background || document_subtype == Subtype::Pattern) {
+      LOG(ERROR) << "Receive background with MIME type " << mime_type;
       return;
     }
 

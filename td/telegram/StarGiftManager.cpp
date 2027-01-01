@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1567,6 +1567,10 @@ class GetGiftResalePaymentFormQuery final : public Td::ResultHandler {
         auto real_price = price_.is_ton()
                               ? StarGiftResalePrice(telegram_api::make_object<telegram_api::starsTonAmount>(amount))
                               : StarGiftResalePrice(telegram_api::make_object<telegram_api::starsAmount>(amount, 0));
+        if (real_price.is_empty()) {
+          td_->star_manager_->add_pending_owned_amount(price_, 1, false);
+          return promise_.set_error(500, "Receive invalid price");
+        }
         if (amount > expected_amount) {
           td_->star_manager_->add_pending_owned_amount(price_, 1, false);
           return promise_.set_value(td_api::make_object<td_api::giftResaleResultPriceIncreased>(
@@ -2957,6 +2961,9 @@ void StarGiftManager::reload_active_gift_auctions_static(void *td) {
 }
 
 void StarGiftManager::reload_active_gift_auctions() {
+  if (G()->close_flag()) {
+    return;
+  }
   auto promise = PromiseCreator::lambda(
       [actor_id = actor_id(this)](
           Result<telegram_api::object_ptr<telegram_api::payments_StarGiftActiveAuctions>> r_auctions) mutable {
@@ -3872,6 +3879,7 @@ void StarGiftManager::add_gift_collection_gifts(DialogId dialog_id, StarGiftColl
   if (star_gift_ids.empty()) {
     return promise.set_error(400, "Gift list must be non-empty");
   }
+  TRY_STATUS_PROMISE(promise, check_star_gift_ids(star_gift_ids, dialog_id));
   td_->create_handler<UpdateStarGiftCollectionQuery>(std::move(promise))
       ->send(dialog_id, collection_id, {}, {}, star_gift_ids, {});
 }
@@ -3887,6 +3895,7 @@ void StarGiftManager::remove_gift_collection_gifts(DialogId dialog_id, StarGiftC
   if (star_gift_ids.empty()) {
     return promise.set_error(400, "Gift list must be non-empty");
   }
+  TRY_STATUS_PROMISE(promise, check_star_gift_ids(star_gift_ids, dialog_id));
   td_->create_handler<UpdateStarGiftCollectionQuery>(std::move(promise))
       ->send(dialog_id, collection_id, {}, star_gift_ids, {}, {});
 }
@@ -3902,6 +3911,7 @@ void StarGiftManager::reorder_gift_collection_gifts(DialogId dialog_id, StarGift
   if (star_gift_ids.empty()) {
     return promise.set_error(400, "Gift list must be non-empty");
   }
+  TRY_STATUS_PROMISE(promise, check_star_gift_ids(star_gift_ids, dialog_id));
   td_->create_handler<UpdateStarGiftCollectionQuery>(std::move(promise))
       ->send(dialog_id, collection_id, {}, {}, {}, star_gift_ids);
 }

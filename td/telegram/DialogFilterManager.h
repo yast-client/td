@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -176,11 +176,17 @@ class DialogFilterManager final : public Actor {
 
   void update_dialog_filter_on_server(unique_ptr<DialogFilter> &&dialog_filter);
 
+  void on_synchronize_dialog_filters_flood_wait(const Status &error);
+
   void on_update_dialog_filter(unique_ptr<DialogFilter> dialog_filter, Status result);
+
+  void rollback_dialog_filter_update(const DialogFilter *dialog_filter);
 
   void delete_dialog_filter_on_server(DialogFilterId dialog_filter_id, bool is_shareable);
 
   void on_delete_dialog_filter(DialogFilterId dialog_filter_id, Status result);
+
+  void rollback_dialog_filter_deletion(DialogFilterId dialog_filter_id);
 
   void on_get_leave_dialog_filter_suggestions(DialogFilterId dialog_filter_id,
                                               vector<telegram_api::object_ptr<telegram_api::Peer>> peers,
@@ -190,6 +196,8 @@ class DialogFilterManager final : public Actor {
 
   void on_reorder_dialog_filters(vector<DialogFilterId> dialog_filter_ids, int32 main_dialog_list_position,
                                  Status result);
+
+  void rollback_dialog_filter_order(const vector<DialogFilterId> &dialog_filter_ids, int32 main_dialog_list_position);
 
   void toggle_are_tags_enabled_on_server(bool are_tags_enabled);
 
@@ -206,6 +214,8 @@ class DialogFilterManager final : public Actor {
   const DialogFilter *get_server_dialog_filter(DialogFilterId dialog_filter_id) const;
 
   int32 get_server_main_dialog_list_position() const;
+
+  int32 get_local_main_dialog_list_position(int32 server_main_dialog_list_position) const;
 
   bool is_recommended_dialog_filter(const DialogFilter *dialog_filter);
 

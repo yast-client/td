@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -842,6 +842,9 @@ void BotInfoManager::hangup() {
 }
 
 void BotInfoManager::timeout_expired() {
+  if (G()->close_flag()) {
+    return;
+  }
   auto set_queries = std::move(pending_set_bot_info_queries_);
   reset_to_empty(pending_set_bot_info_queries_);
   auto get_queries = std::move(pending_get_bot_info_queries_);

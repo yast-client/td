@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -52,6 +52,7 @@ struct BinlogEvent {
   static constexpr size_t HEADER_SIZE = 4 + 8 + 4 + 4 + 8;
   static constexpr size_t TAIL_SIZE = 4;
   static constexpr size_t MIN_SIZE = HEADER_SIZE + TAIL_SIZE;
+  static constexpr size_t MAX_DATA_SIZE = MAX_SIZE - MIN_SIZE;
 
   int64 offset_ = -1;
 
@@ -94,6 +95,7 @@ struct BinlogEvent {
     init(raw_event.as_slice().str());
   }
 
+  // returns an empty BufferSlice if the event is too big to be saved
   static BufferSlice create_raw(uint64 id, int32 type, int32 flags, const Storer &storer);
 
   string public_to_string() const {

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -12,6 +12,8 @@
 #include "td/telegram/TonAmount.h"
 
 #include "td/utils/logging.h"
+
+#include <limits>
 
 namespace td {
 
@@ -79,8 +81,8 @@ Result<StarGiftResalePrice> StarGiftResalePrice::get_star_gift_resale_price(
     }
     case td_api::giftResalePriceGram::ID: {
       auto amount = static_cast<const td_api::giftResalePriceGram *>(price.get())->gram_cent_count_;
-      if (amount <= 0) {
-        return Status::Error(400, "Invalid amount of Grams specified");
+      if (amount <= 0 || amount > std::numeric_limits<int64>::max() / TON_MULTIPLIER) {
+        return Status::Error(400, "Invalid amount of Gram cents specified");
       }
       if (!is_purchase) {
         if (amount < td->option_manager_->get_option_integer("gift_resale_gram_cent_count_min") ||

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1502,6 +1502,10 @@ void AuthManager::on_delete_account_result(NetQueryPtr &&net_query) {
 }
 
 void AuthManager::on_get_authorization(tl_object_ptr<telegram_api::auth_Authorization> auth_ptr) {
+  if (state_ == State::LoggingOut || state_ == State::DestroyingKeys) {
+    LOG(INFO) << "Ignore auth.Authorization received after logging out";
+    return;
+  }
   if (state_ == State::Ok) {
     LOG(WARNING) << "Ignore duplicate auth.Authorization";
     return on_current_query_ok();
@@ -1582,6 +1586,10 @@ void AuthManager::on_get_authorization(tl_object_ptr<telegram_api::auth_Authoriz
 }
 
 void AuthManager::on_result(NetQueryPtr net_query) {
+  if (G()->close_flag()) {
+    net_query->clear();
+    return;
+  }
   NetQueryType type = NetQueryType::None;
   LOG(INFO) << "Receive result of query " << net_query->id() << ", expecting " << net_query_id_ << " with type "
             << static_cast<int32>(net_query_type_);

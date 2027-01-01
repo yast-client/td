@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -3578,6 +3578,9 @@ void UserManager::on_binlog_secret_chat_event(BinlogEvent &&event) {
   SecretChat *c = get_secret_chat(secret_chat_id);
   CHECK(c != nullptr);
   c->log_event_id = event.id_;
+  if (c->user_id.is_valid()) {
+    secret_chats_with_user_[c->user_id].push_back(secret_chat_id);
+  }
 
   update_secret_chat(c, secret_chat_id, true, false);
 }
@@ -4782,6 +4785,9 @@ void UserManager::on_update_bot_profile_widget_public_data(UserId bot_user_id, s
 }
 
 void UserManager::on_update_user_has_outgoing_messages(UserId user_id) {
+  if (G()->close_flag()) {
+    return;
+  }
   auto user_full = get_user_full(user_id);
   if (user_full != nullptr && user_full->bot_info != nullptr && user_full->bot_info->profile_widget != nullptr) {
     // botProfileWidget.is_bot_started may have changed
@@ -4985,6 +4991,9 @@ void UserManager::on_update_secret_chat(SecretChatId secret_chat_id, int64 acces
 }
 
 void UserManager::on_update_online_status_privacy() {
+  if (G()->close_flag()) {
+    return;
+  }
   td_->create_handler<GetContactsStatusesQuery>()->send();
 }
 
@@ -5424,12 +5433,29 @@ void UserManager::send_get_me_query(Td *td, Promise<Unit> &&promise) {
 UserId UserManager::get_me(Promise<Unit> &&promise) {
   auto my_id = get_my_id();
   if (!have_user_force(my_id, "get_me")) {
-    get_user_queries_.add_query(my_id.get(), std::move(promise), "get_me");
+    auto query_promise = PromiseCreator::lambda(
+        [actor_id = actor_id(this), promise = std::move(promise)](Result<Unit> &&result) mutable {
+          if (result.is_error()) {
+            promise.set_error(result.move_as_error());
+          } else {
+            send_closure(actor_id, &UserManager::on_get_me, std::move(promise));
+          }
+        });
+    get_user_queries_.add_query(my_id.get(), std::move(query_promise), "get_me");
     return UserId();
   }
 
   promise.set_value(Unit());
   return my_id;
+}
+
+void UserManager::on_get_me(Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
+  if (get_user(get_my_id()) == nullptr) {
+    LOG(ERROR) << "Receive no information about the current user";
+    return promise.set_error(500, "Failed to load the current user");
+  }
+  promise.set_value(Unit());
 }
 
 bool UserManager::get_user(UserId user_id, int left_tries, Promise<Unit> &&promise) {
@@ -5468,6 +5494,7 @@ bool UserManager::get_user(UserId user_id, int left_tries, Promise<Unit> &&promi
 }
 
 void UserManager::reload_user(UserId user_id, Promise<Unit> &&promise, const char *source) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (!user_id.is_valid()) {
     return promise.set_error(400, "Invalid user identifier");
   }
@@ -6801,6 +6828,7 @@ void UserManager::set_user_emoji_status(UserId user_id, const unique_ptr<EmojiSt
 
 void UserManager::on_set_user_emoji_status(UserId user_id, unique_ptr<EmojiStatus> emoji_status,
                                            Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   User *u = get_user(user_id);
   if (u != nullptr) {
     on_update_user_emoji_status(u, user_id, std::move(emoji_status));
@@ -7015,6 +7043,7 @@ void UserManager::set_birthdate(Birthdate &&birthdate, Promise<Unit> &&promise) 
 }
 
 void UserManager::on_set_birthdate(Birthdate birthdate, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto my_user_id = get_my_id();
   UserFull *user_full = get_user_full_force(my_user_id, "on_set_birthdate");
   if (user_full != nullptr && user_full->birthdate != birthdate) {
@@ -7040,6 +7069,7 @@ void UserManager::set_main_profile_tab(const td_api::object_ptr<td_api::ProfileT
 }
 
 void UserManager::on_set_main_profile_tab(ProfileTab main_profile_tab, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto my_user_id = get_my_id();
   UserFull *user_full = get_user_full_force(my_user_id, "on_set_main_profile_tab");
   if (user_full != nullptr && user_full->main_profile_tab != main_profile_tab) {
@@ -7053,9 +7083,8 @@ void UserManager::on_set_main_profile_tab(ProfileTab main_profile_tab, Promise<U
 void UserManager::set_personal_channel(DialogId dialog_id, Promise<Unit> &&promise) {
   ChannelId channel_id;
   if (dialog_id != DialogId()) {
-    if (!td_->dialog_manager_->have_dialog_force(dialog_id, "set_personal_channel")) {
-      return promise.set_error(400, "Chat not found");
-    }
+    TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Read,
+                                                                          "set_personal_channel"));
     if (!td_->dialog_manager_->is_broadcast_channel(dialog_id)) {
       return promise.set_error(400, "Chat can't be set as a personal chat");
     }
@@ -7073,6 +7102,7 @@ void UserManager::set_personal_channel(DialogId dialog_id, Promise<Unit> &&promi
 }
 
 void UserManager::on_set_personal_channel(ChannelId channel_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto my_user_id = get_my_id();
   UserFull *user_full = get_user_full_force(my_user_id, "on_set_personal_channel");
   if (user_full != nullptr && user_full->personal_channel_id != channel_id) {
@@ -7103,6 +7133,7 @@ void UserManager::set_emoji_status(const unique_ptr<EmojiStatus> &emoji_status, 
 }
 
 void UserManager::on_set_emoji_status(unique_ptr<EmojiStatus> emoji_status, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   on_set_user_emoji_status(get_my_id(), std::move(emoji_status), std::move(promise));
 }
 
@@ -7119,6 +7150,7 @@ void UserManager::toggle_sponsored_messages(bool sponsored_enabled, Promise<Unit
 }
 
 void UserManager::on_toggle_sponsored_messages(bool sponsored_enabled, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto my_user_id = get_my_id();
   UserFull *user_full = get_user_full_force(my_user_id, "on_toggle_sponsored_messages");
   if (user_full != nullptr && user_full->sponsored_enabled != sponsored_enabled) {
@@ -7535,6 +7567,7 @@ void UserManager::add_new_saved_music(td_api::object_ptr<td_api::inputAudio> &&i
 }
 
 void UserManager::add_saved_music(FileId file_id, FileId after_file_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   TRY_RESULT_PROMISE(promise, input_document, check_saved_music_file_id(file_id, false));
   TRY_RESULT_PROMISE(promise, after_input_document, check_saved_music_file_id(after_file_id, true));
   if (file_id == after_file_id) {
@@ -8461,6 +8494,7 @@ std::pair<vector<UserId>, vector<int32>> UserManager::import_contacts(const vect
 }
 
 void UserManager::do_import_contacts(vector<Contact> contacts, int64 random_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   size_t size = contacts.size();
   if (size == 0) {
     on_import_contacts_finished(random_id, {}, {});
@@ -8514,7 +8548,13 @@ void UserManager::on_imported_contacts(
       continue;
     }
 
-    task->imported_user_ids_[static_cast<size_t>(client_id)] = UserId(imported_contact->user_id_);
+    UserId user_id(imported_contact->user_id_);
+    if (!have_min_user(user_id)) {
+      LOG(ERROR) << "Receive unknown " << user_id << " as an imported contact";
+      continue;
+    }
+
+    task->imported_user_ids_[static_cast<size_t>(client_id)] = user_id;
   }
   for (auto &popular_contact : imported_contacts->popular_invites_) {
     int64 client_id = popular_contact->client_id_;
@@ -8759,8 +8799,14 @@ void UserManager::on_load_imported_contacts_from_database(string value) {
 void UserManager::on_load_imported_contacts_finished() {
   LOG(INFO) << "Finished to load " << all_imported_contacts_.size() << " imported contacts";
 
-  for (const auto &contact : all_imported_contacts_) {
-    get_user_id_object(contact.get_user_id(), "on_load_imported_contacts_finished");  // to ensure updateUser
+  for (auto &contact : all_imported_contacts_) {
+    auto user_id = contact.get_user_id();
+    if (user_id != UserId() && !have_min_user(user_id)) {
+      LOG(ERROR) << "Can't find imported contact " << user_id;
+      contact.set_user_id(UserId());
+      continue;
+    }
+    get_user_id_object(user_id, "on_load_imported_contacts_finished");  // to ensure updateUser
   }
 
   if (need_clear_imported_contacts_) {
@@ -9234,6 +9280,7 @@ UserManager::UserFull *UserManager::get_user_full_force(UserId user_id, const ch
 }
 
 void UserManager::load_user_full(UserId user_id, bool force, Promise<Unit> &&promise, const char *source) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto u = get_user(user_id);
   if (u == nullptr) {
     return promise.set_error(400, "User not found");
@@ -10166,6 +10213,9 @@ void UserManager::on_load_secret_chat_from_database(SecretChatId secret_chat_id,
         secret_chats_.erase(secret_chat_id);
       } else {
         c->is_saved = true;
+        if (c->user_id.is_valid()) {
+          secret_chats_with_user_[c->user_id].push_back(secret_chat_id);
+        }
         update_secret_chat(c, secret_chat_id, true, true);
       }
     }

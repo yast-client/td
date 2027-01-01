@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1707,11 +1707,26 @@ class DeletePhoneCallHistoryQuery final : public Td::ResultHandler {
     }
 
     auto affected_messages = result_ptr.move_as_ok();
-    if (!affected_messages->messages_.empty()) {
-      td_->messages_manager_->process_pts_update(
-          make_tl_object<telegram_api::updateDeleteMessages>(std::move(affected_messages->messages_), 0, 0));
+    auto message_ids = std::move(affected_messages->messages_);
+    AffectedHistory affected_history(std::move(affected_messages));
+    if (message_ids.empty() || affected_history.pts_count_ <= 0) {
+      return promise_.set_value(std::move(affected_history));
     }
-    promise_.set_value(AffectedHistory(std::move(affected_messages)));
+
+    // the messages must be deleted only after all previous updates are processed
+    auto pts = affected_history.pts_;
+    auto pts_count = affected_history.pts_count_;
+    affected_history.pts_count_ = 0;
+    td_->updates_manager_->add_pending_pts_update(
+        telegram_api::make_object<telegram_api::updateDeleteMessages>(std::move(message_ids), pts, pts_count), pts,
+        pts_count, Time::now(),
+        PromiseCreator::lambda([affected_history, promise = std::move(promise_)](Result<Unit> &&result) mutable {
+          if (result.is_error()) {
+            return promise.set_error(result.move_as_error());
+          }
+          promise.set_value(std::move(affected_history));
+        }),
+        "DeletePhoneCallHistoryQuery");
   }
 
   void on_error(Status status) final {
@@ -2680,18 +2695,32 @@ void MessageQueryManager::get_full_rich_message(MessageFullId message_full_id,
   }
   auto &queries = get_full_rich_message_queries_[message_full_id];
   queries.push_back(std::move(promise));
-  if (queries.size() != 1u) {
-    return;
+  if (queries.size() == 1u) {
+    send_get_rich_message_query(message_full_id);
   }
-  auto query_promise = PromiseCreator::lambda([actor_id = actor_id(this),
-                                               message_full_id](Result<FullRichMessage> r_rich_message) {
-    send_closure(actor_id, &MessageQueryManager::on_get_full_rich_message, message_full_id, std::move(r_rich_message));
-  });
+}
+
+void MessageQueryManager::send_get_rich_message_query(MessageFullId message_full_id) {
+  auto edit_date = td_->messages_manager_->get_message_edit_date(message_full_id, "send_get_rich_message_query");
+  auto query_promise = PromiseCreator::lambda(
+      [actor_id = actor_id(this), message_full_id, edit_date](Result<FullRichMessage> r_rich_message) {
+        send_closure(actor_id, &MessageQueryManager::on_get_full_rich_message, message_full_id, edit_date,
+                     std::move(r_rich_message));
+      });
   td_->create_handler<GetRichMessageQuery>(std::move(query_promise))->send(message_full_id);
 }
 
-void MessageQueryManager::on_get_full_rich_message(MessageFullId message_full_id,
+void MessageQueryManager::on_get_full_rich_message(MessageFullId message_full_id, int32 old_edit_date,
                                                    Result<FullRichMessage> &&r_rich_message) {
+  G()->ignore_result_if_closing(r_rich_message);
+  bool is_edited = edited_full_rich_messages_.erase(message_full_id) > 0;
+  if (r_rich_message.is_ok()) {
+    auto edit_date = td_->messages_manager_->get_message_edit_date(message_full_id, "on_get_full_rich_message");
+    if (is_edited || (edit_date > old_edit_date && edit_date > r_rich_message.ok().edit_date_)) {
+      LOG(INFO) << "Repeat request for full " << message_full_id << ", because it was edited";
+      return send_get_rich_message_query(message_full_id);
+    }
+  }
   auto it = get_full_rich_message_queries_.find(message_full_id);
   CHECK(it != get_full_rich_message_queries_.end());
   auto promises = std::move(it->second);
@@ -2747,6 +2776,13 @@ const RichMessage *MessageQueryManager::get_cached_full_rich_message(MessageFull
 
 void MessageQueryManager::delete_cached_full_rich_message(MessageFullId message_full_id) {
   full_rich_messages_.erase(message_full_id);
+}
+
+void MessageQueryManager::on_full_rich_message_edited(MessageFullId message_full_id) {
+  delete_cached_full_rich_message(message_full_id);
+  if (get_full_rich_message_queries_.count(message_full_id) != 0) {
+    edited_full_rich_messages_.insert(message_full_id);
+  }
 }
 
 FileSourceId MessageQueryManager::get_rich_message_file_source_id(MessageFullId message_full_id) {
@@ -3003,6 +3039,9 @@ void MessageQueryManager::cancel_upload_message_content(MessageContentUploadId u
 
 void MessageQueryManager::do_upload_message_content(MessageContentUploadId upload_id, int32 media_pos,
                                                     vector<int> bad_parts, Result<Unit> result) {
+  if (G()->close_flag()) {
+    return;
+  }
   auto it = upload_message_content_queries_.find(upload_id);
   if (it == upload_message_content_queries_.end()) {
     return;  // the upload was canceled
@@ -3316,6 +3355,9 @@ void MessageQueryManager::on_upload_message_media_success(
   bool need_update = false;
   auto content = get_uploaded_message_content(td_, message_content.get(), media_pos, std::move(media), query.dialog_id_,
                                               0, is_content_changed, need_update, "on_upload_message_media_success");
+  if (content == nullptr) {
+    return on_upload_message_media_fail(upload_id, media_pos, Status::Error(400, "Failed to upload file"));
+  }
   query.callback_->on_uploaded_message_content_updated(
       upload_id,
       dup_message_content(td_, query.dialog_id_, content.get(), MessageContentDupType::Send, false,
@@ -3356,6 +3398,9 @@ void MessageQueryManager::on_upload_message_media_fail(MessageContentUploadId up
 
 void MessageQueryManager::on_upload_message_media_finished(MessageContentUploadId upload_id, int32 media_pos,
                                                            Status status) {
+  if (G()->close_flag()) {
+    return;
+  }
   auto it = upload_message_content_queries_.find(upload_id);
   if (it == upload_message_content_queries_.end()) {
     return;  // the upload was canceled
@@ -3410,6 +3455,12 @@ void MessageQueryManager::do_send_internal_media_group(MessageContentUploadId up
 }
 
 void MessageQueryManager::report_message_delivery(MessageFullId message_full_id, int32 until_date, bool from_push) {
+  if (G()->close_flag()) {
+    return;
+  }
+  if (td_->auth_manager_->is_bot()) {
+    return;
+  }
   if (G()->unix_time() > until_date) {
     return;
   }
@@ -4211,6 +4262,7 @@ void MessageQueryManager::get_topic_unread_message_counts(DialogId dialog_id, co
 void MessageQueryManager::get_dialog_message_counts_from_server(DialogId dialog_id, MessageTopic message_topic,
                                                                 vector<MessageSearchFilter> filters,
                                                                 Promise<vector<int32>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   LOG(INFO) << "Get number of messages in " << dialog_id << " with " << message_topic << " filtered by " << filters
             << " from the server";
 
@@ -4243,10 +4295,10 @@ void MessageQueryManager::report_music_listen(FileId file_id, int32 duration, Pr
   if (duration < 0) {
     return promise.set_error(400, "Invalid duration specified");
   }
-  if (!file_id.is_valid()) {
+  auto file_view = td_->file_manager_->get_file_view(file_id);
+  if (file_view.empty()) {
     return promise.set_error(400, "Invalid file identifier specified");
   }
-  auto file_view = td_->file_manager_->get_file_view(file_id);
   if (file_view.is_encrypted()) {
     return promise.set_value(Unit());
   }
@@ -4390,6 +4442,7 @@ void MessageQueryManager::get_message_viewers(MessageFullId message_full_id,
 
 void MessageQueryManager::on_get_message_viewers(DialogId dialog_id, MessageViewers message_viewers, bool is_recursive,
                                                  Promise<td_api::object_ptr<td_api::messageViewers>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (!is_recursive) {
     bool need_participant_list = false;
     for (auto user_id : message_viewers.get_user_ids()) {
@@ -4715,6 +4768,7 @@ void MessageQueryManager::get_emoji_game_info(Promise<td_api::object_ptr<td_api:
 void MessageQueryManager::on_get_emoji_game_info(
     telegram_api::object_ptr<telegram_api::messages_EmojiGameInfo> &&result,
     Promise<td_api::object_ptr<td_api::stakeDiceState>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   on_update_emoji_game_info(std::move(result));
   CHECK(is_emoji_game_info_inited_);
   promise.set_value(emoji_game_info_.get_stake_dice_state_object(td_));
@@ -5369,6 +5423,8 @@ void MessageQueryManager::delete_messages_on_server(DialogId dialog_id, vector<M
     log_event_id = save_delete_messages_on_server_log_event(dialog_id, message_ids, revoke);
   }
 
+  TRY_STATUS_PROMISE(promise, G()->close_status());
+
   MultiPromiseActorSafe mpas{"DeleteMessagesOnServerMultiPromiseActor"};
   mpas.add_promise(std::move(promise));
   if (log_event_id != 0) {
@@ -5452,6 +5508,8 @@ void MessageQueryManager::delete_scheduled_messages_on_server(DialogId dialog_id
     log_event_id = save_delete_scheduled_messages_on_server_log_event(dialog_id, message_ids);
   }
 
+  TRY_STATUS_PROMISE(promise, G()->close_status());
+
   auto new_promise = get_erase_log_event_promise(log_event_id, std::move(promise));
   promise = std::move(new_promise);  // to prevent self-move
 
@@ -5499,6 +5557,8 @@ void MessageQueryManager::delete_ephemeral_message_on_server(DialogId dialog_id,
     log_event_id =
         save_delete_ephemeral_message_on_server_log_event(dialog_id, receiver_dialog_id, ephemeral_message_id);
   }
+
+  TRY_STATUS_PROMISE(promise, G()->close_status());
 
   auto new_promise = get_erase_log_event_promise(log_event_id, std::move(promise));
   promise = std::move(new_promise);  // to prevent self-move
@@ -5977,6 +6037,9 @@ void MessageQueryManager::read_message_reactions_on_server(DialogId dialog_id, v
 
 void MessageQueryManager::on_read_message_reactions(DialogId dialog_id, vector<MessageId> &&message_ids,
                                                     Result<Unit> &&result) {
+  if (G()->close_flag()) {
+    return;
+  }
   for (auto message_id : message_ids) {
     MessageFullId message_full_id{dialog_id, message_id};
     auto it = pending_read_reactions_.find(message_full_id);
@@ -6014,6 +6077,9 @@ void MessageQueryManager::read_message_poll_votes_on_server(DialogId dialog_id, 
 
 void MessageQueryManager::on_read_message_poll_votes(DialogId dialog_id, vector<MessageId> &&message_ids,
                                                      Result<Unit> &&result) {
+  if (G()->close_flag()) {
+    return;
+  }
   vector<MessageFullId> message_full_ids;
   for (auto message_id : message_ids) {
     MessageFullId message_full_id{dialog_id, message_id};
@@ -6232,6 +6298,10 @@ bool MessageQueryManager::is_message_pending_database_deletion(DatabaseMessageDe
 }
 
 void MessageQueryManager::schedule_save_database_message_deletion(DatabaseMessageDeletionKey key) {
+  if (G()->close_flag()) {
+    return save_database_message_deletion(key);
+  }
+
   auto &deletion = *database_message_deletions_[key];
   if (deletion.is_save_scheduled_) {
     return;

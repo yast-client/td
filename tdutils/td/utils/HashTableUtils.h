@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -56,7 +56,7 @@ inline uint32 Hash<uint32>::operator()(const uint32 &value) const {
 
 template <>
 inline uint32 Hash<int64>::operator()(const int64 &value) const {
-  return randomize_hash(static_cast<uint32>(value + (value >> 32)));
+  return randomize_hash(static_cast<uint32>(value) + static_cast<uint32>(value >> 32));
 }
 
 template <>

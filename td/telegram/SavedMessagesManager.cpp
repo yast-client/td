@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1040,6 +1040,9 @@ void SavedMessagesManager::clear_monoforum_topic_draft_by_sent_message(DialogId 
 }
 
 void SavedMessagesManager::repair_topic_unread_count(const SavedMessagesTopic *topic) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (td_->auth_manager_->is_bot() ||
       !td_->dialog_manager_->have_input_peer(topic->dialog_id_, false, AccessRights::Read)) {
     return;
@@ -1122,7 +1125,7 @@ void SavedMessagesManager::on_update_read_monoforum_inbox(DialogId dialog_id,
   if (topic == nullptr) {
     return;
   }
-  if (topic->dialog_id_ != dialog_id) {
+  if (topic->dialog_id_ != dialog_id || !dialog_id.is_valid()) {
     LOG(ERROR) << "Can't update read inbox in a topic of " << dialog_id;
     return;
   }
@@ -1171,7 +1174,7 @@ void SavedMessagesManager::on_update_read_monoforum_outbox(DialogId dialog_id,
   if (topic == nullptr) {
     return;
   }
-  if (topic->dialog_id_ != dialog_id) {
+  if (topic->dialog_id_ != dialog_id || !dialog_id.is_valid()) {
     LOG(ERROR) << "Can't update read outbox in a topic of " << dialog_id;
     return;
   }
@@ -1196,7 +1199,7 @@ void SavedMessagesManager::on_update_monoforum_nopaid_messages_exception(DialogI
   if (topic == nullptr) {
     return;
   }
-  if (topic->dialog_id_ != dialog_id) {
+  if (topic->dialog_id_ != dialog_id || !dialog_id.is_valid()) {
     LOG(ERROR) << "Can't update can_send_unpaid_messages in a topic of " << dialog_id;
     return;
   }
@@ -1221,7 +1224,7 @@ void SavedMessagesManager::on_update_topic_draft_message(
   if (topic == nullptr) {
     return;
   }
-  if (topic->dialog_id_ != dialog_id) {
+  if (topic->dialog_id_ != dialog_id || !dialog_id.is_valid()) {
     LOG(ERROR) << "Can't update draft message in a topic of " << dialog_id;
     return;
   }
@@ -1263,7 +1266,7 @@ void SavedMessagesManager::on_update_topic_is_marked_as_unread(DialogId dialog_i
   if (topic == nullptr) {
     return;
   }
-  if (topic->dialog_id_ != dialog_id) {
+  if (topic->dialog_id_ != dialog_id || !dialog_id.is_valid()) {
     LOG(ERROR) << "Can't mark topic as unread in a topic of " << dialog_id;
     return;
   }
@@ -1369,6 +1372,9 @@ void SavedMessagesManager::on_topic_changed(TopicList *topic_list, SavedMessages
 }
 
 void SavedMessagesManager::on_topic_message_count_changed(const SavedMessagesTopic *topic, const char *source) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (td_->auth_manager_->is_bot()) {
     return;
   }
@@ -1489,6 +1495,7 @@ void SavedMessagesManager::load_topics(TopicList *topic_list, int32 limit, Promi
 }
 
 void SavedMessagesManager::get_pinned_saved_dialogs(int32 limit, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   topic_list_.load_pinned_queries_.push_back(std::move(promise));
   if (topic_list_.load_pinned_queries_.size() == 1) {
     auto query_promise = PromiseCreator::lambda([actor_id = actor_id(this)](Result<Unit> &&result) {
@@ -1996,6 +2003,7 @@ void SavedMessagesManager::get_monoforum_topic(DialogId dialog_id, SavedMessages
 void SavedMessagesManager::reload_monoforum_topic(
     DialogId dialog_id, SavedMessagesTopicId saved_messages_topic_id,
     Promise<td_api::object_ptr<td_api::directMessagesChatTopic>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   CHECK(dialog_id != DialogId());
   auto topic_list = get_topic_list(dialog_id);
   if (topic_list == nullptr) {
@@ -2100,6 +2108,7 @@ void SavedMessagesManager::do_get_topic_history(const TopicList *topic_list, con
                                                 DialogId dialog_id, SavedMessagesTopicId saved_messages_topic_id,
                                                 MessageId from_message_id, int32 offset, int32 limit, int32 left_tries,
                                                 Promise<td_api::object_ptr<td_api::messages>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   TRY_STATUS_PROMISE(promise, saved_messages_topic_id.is_valid_in(td_, dialog_id));
 
   CHECK(topic_list != nullptr);
@@ -2221,6 +2230,12 @@ void SavedMessagesManager::on_get_topic_history(DialogId dialog_id, uint32 gener
       topic->ordered_messages_.get_last_message_id() == last_message_id) {
     do_set_topic_last_message_id(topic, last_message_id, last_message_date);
     on_topic_changed(topic_list, topic, "on_get_topic_history");
+  }
+  static constexpr int32 MAX_MESSAGE_COUNT = 1 << 30;  // to avoid overflow when the count is increased
+  if (info.total_count < 0 || info.total_count > MAX_MESSAGE_COUNT) {
+    LOG(ERROR) << "Receive " << info.total_count << " as number of messages in " << saved_messages_topic_id << " in "
+               << dialog_id;
+    info.total_count = clamp(info.total_count, 0, MAX_MESSAGE_COUNT);
   }
   topic->server_message_count_ = info.total_count;
   topic->is_server_message_count_inited_ = true;

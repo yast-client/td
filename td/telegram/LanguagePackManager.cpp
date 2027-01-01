@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1771,7 +1771,9 @@ void LanguagePackManager::edit_custom_language_info(td_api::object_ptr<td_api::l
 
   std::lock_guard<std::mutex> packs_lock(database_->mutex_);
   auto pack_it = database_->language_packs_.find(language_pack_);
-  CHECK(pack_it != database_->language_packs_.end());
+  if (pack_it == database_->language_packs_.end()) {
+    return promise.set_error(400, "Custom language pack is not found");
+  }
   LanguagePack *pack = pack_it->second.get();
   std::lock_guard<std::mutex> pack_lock(pack->mutex_);
   auto language_info_it = pack->custom_language_pack_infos_.find(language_code);

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -212,7 +212,8 @@ int Random::fast(int min_value, int max_value) {
     min_value++;
   }
   DCHECK(min_value <= max_value);
-  return static_cast<int>(min_value + fast_uint32() % (max_value - min_value + 1));  // TODO signed_cast
+  auto range = static_cast<uint32>(max_value) - static_cast<uint32>(min_value) + 1;
+  return static_cast<int>(min_value + fast_uint32() % range);  // TODO signed_cast
 }
 
 double Random::fast(double min_value, double max_value) {
@@ -252,11 +253,17 @@ uint64 Random::Xorshift128plus::operator()() {
 }
 
 int Random::Xorshift128plus::fast(int min_value, int max_value) {
-  return static_cast<int>((*this)() % (max_value - min_value + 1) + min_value);
+  CHECK(min_value <= max_value);
+  auto range = static_cast<uint32>(max_value) - static_cast<uint32>(min_value) + 1;
+  CHECK(range != 0);
+  return static_cast<int>(min_value + (*this)() % range);
 }
 
 int64 Random::Xorshift128plus::fast64(int64 min_value, int64 max_value) {
-  return static_cast<int64>((*this)() % (max_value - min_value + 1) + min_value);
+  CHECK(min_value <= max_value);
+  auto range = static_cast<uint64>(max_value) - static_cast<uint64>(min_value) + 1;
+  CHECK(range != 0);
+  return static_cast<int64>(min_value + (*this)() % range);
 }
 
 void Random::Xorshift128plus::bytes(MutableSlice dest) {

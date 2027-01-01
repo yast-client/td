@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -31,9 +31,6 @@ static string get_custom_emoji_string(int64 custom_emoji_id) {
   char s[8];
   as<int64>(&s) = custom_emoji_id;
   return PSTRING() << '#' << base64_encode(Slice(s, 8));
-}
-
-ReactionType::ReactionType(string &&emoji) : reaction_(std::move(emoji)) {
 }
 
 ReactionType::ReactionType(const telegram_api::object_ptr<telegram_api::Reaction> &reaction) {
@@ -95,6 +92,12 @@ ReactionType::ReactionType(const td_api::object_ptr<td_api::ReactionType> &type)
 ReactionType ReactionType::paid() {
   ReactionType reaction_type;
   reaction_type.reaction_ = "$";
+  return reaction_type;
+}
+
+ReactionType ReactionType::from_string(string &&reaction) {
+  ReactionType reaction_type;
+  reaction_type.reaction_ = std::move(reaction);
   return reaction_type;
 }
 

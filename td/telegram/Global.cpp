@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -108,9 +108,6 @@ Status Global::init(ActorId<Td> td, unique_ptr<TdDb> td_db_ptr) {
                  << saved_diff.system_time;
       server_time_difference_ = default_time_difference;
     } else {
-      saved_diff_ = saved_diff.diff;
-      saved_system_time_ = saved_diff.system_time;
-
       double diff = saved_diff.diff + default_time_difference;
       if (saved_diff.system_time > system_time) {
         double time_backwards_fix = saved_diff.system_time - system_time;
@@ -188,10 +185,7 @@ int32 Global::get_retry_after(int32 error_code, Slice error_message) {
 }
 
 int32 Global::to_unix_time(double server_time) const {
-  LOG_CHECK(1.0 <= server_time && server_time <= 2140000000.0)
-      << server_time << ' ' << is_server_time_reliable() << ' ' << get_server_time_difference() << ' ' << Time::now()
-      << ' ' << saved_diff_ << ' ' << saved_system_time_;
-  return static_cast<int32>(server_time);
+  return static_cast<int32>(clamp(server_time, 1798454940.0, 2140000000.0));
 }
 
 void Global::update_server_time_difference(double diff, bool force) {

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -153,11 +153,11 @@ static bool is_valid_proxy_server(Slice server) {
 }
 
 static bool is_valid_proxy_username(Slice username) {
-  return check_utf8(username);
+  return username.size() <= 255u && check_utf8(username);
 }
 
 static bool is_valid_proxy_password(Slice password) {
-  return check_utf8(password);
+  return password.size() <= 255u && check_utf8(password);
 }
 
 static bool is_valid_invoice_name(Slice invoice_name) {
@@ -1805,6 +1805,11 @@ class GetRecentMeUrlsQuery final : public Td::ResultHandler {
         case telegram_api::recentMeUrlChatInvite::ID: {
           auto url = telegram_api::move_object_as<telegram_api::recentMeUrlChatInvite>(url_ptr);
           result->url_ = std::move(url->url_);
+          if (result->url_.empty()) {
+            LOG(ERROR) << "Receive empty chat invite link";
+            result = nullptr;
+            break;
+          }
           td_->dialog_invite_link_manager_->on_get_dialog_invite_link_info(result->url_, std::move(url->chat_invite_),
                                                                            Promise<Unit>());
           auto info_object = td_->dialog_invite_link_manager_->get_chat_invite_link_info_object(result->url_);
@@ -3143,6 +3148,10 @@ unique_ptr<LinkManager::InternalLink> LinkManager::parse_t_me_link_query(Slice q
   } else if (path.size() == 2u && path[0] == "botinvite" && is_valid_username(path[1])) {
     // /botinvite/<bot_username>
     return td::make_unique<InternalLinkBotInvite>(string(path[1]));
+  } else if (path.size() == 1u && path[0] == "oauth" && has_arg("startapp")) {
+    // /oauth?startapp=<token>
+    is_first_arg = false;
+    return td::make_unique<InternalLinkOauth>(PSTRING() << "tg://resolve?domain=oauth" << copy_arg("startapp"));
   } else if (is_valid_username(path[0]) && path[0] != "i") {
     if (path.size() >= 2 && to_integer<int64>(path[1]) > 0) {
       // /<username>/12345?single&thread=<thread_id>&comment=<message_id>&t=<media_timestamp>

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -31,7 +31,7 @@ class Dependencies;
 class Td;
 
 class MessageReaction {
-  static constexpr int32 MAX_CHOOSE_COUNT = 2147483640;
+  static constexpr int32 MAX_CHOOSE_COUNT = 1 << 30;  // to avoid overflow when paid reactions are added
 
   static constexpr size_t MAX_RECENT_CHOOSERS = 3;
 
@@ -174,7 +174,7 @@ struct MessageReactions {
   bool are_empty() const;
 
   static unique_ptr<MessageReactions> get_message_reactions(
-      Td *td, telegram_api::object_ptr<telegram_api::messageReactions> &&reactions, bool is_bot);
+      Td *td, DialogId dialog_id, telegram_api::object_ptr<telegram_api::messageReactions> &&reactions, bool is_bot);
 
   MessageReaction *get_reaction(const ReactionType &reaction_type);
 

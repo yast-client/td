@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -169,6 +169,9 @@ void TopDialogManager::send_toggle_top_peers(bool is_enabled) {
 }
 
 void TopDialogManager::on_toggle_top_peers(bool is_enabled, Result<Unit> &&result) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(have_toggle_top_peers_query_);
   have_toggle_top_peers_query_ = false;
 
@@ -235,6 +238,7 @@ void TopDialogManager::on_dialog_used(TopDialogCategory category, DialogId dialo
 }
 
 void TopDialogManager::remove_dialog(TopDialogCategory category, DialogId dialog_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (category == TopDialogCategory::Size) {
     return promise.set_error(400, "Top chat category must be non-empty");
   }
@@ -518,6 +522,7 @@ void TopDialogManager::do_get_top_peers() {
 }
 
 void TopDialogManager::on_get_top_peers(Result<telegram_api::object_ptr<telegram_api::contacts_TopPeers>> result) {
+  G()->ignore_result_if_closing(result);
   normalize_rating();  // once a day too
 
   if (result.is_error()) {
@@ -610,6 +615,7 @@ void TopDialogManager::start_up() {
 }
 
 void TopDialogManager::tear_down() {
+  do_save_top_dialogs();
   parent_.reset();
 }
 

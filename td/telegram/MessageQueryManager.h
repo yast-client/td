@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -83,6 +83,8 @@ class MessageQueryManager final : public Actor {
   const RichMessage *get_cached_full_rich_message(MessageFullId message_full_id, int32 edit_date) const;
 
   void delete_cached_full_rich_message(MessageFullId message_full_id);
+
+  void on_full_rich_message_edited(MessageFullId message_full_id);
 
   FileSourceId get_rich_message_file_source_id(MessageFullId message_full_id);
 
@@ -494,7 +496,10 @@ class MessageQueryManager final : public Actor {
   void on_get_affected_history(DialogId dialog_id, AffectedHistoryQuery query, bool get_affected_messages,
                                AffectedHistory affected_history, Promise<Unit> &&promise);
 
-  void on_get_full_rich_message(MessageFullId message_full_id, Result<FullRichMessage> &&r_rich_message);
+  void send_get_rich_message_query(MessageFullId message_full_id);
+
+  void on_get_full_rich_message(MessageFullId message_full_id, int32 old_edit_date,
+                                Result<FullRichMessage> &&r_rich_message);
 
   void on_upload_cover(FileUploadId file_upload_id, telegram_api::object_ptr<telegram_api::InputFile> input_file);
 
@@ -695,6 +700,7 @@ class MessageQueryManager final : public Actor {
 
   FlatHashMap<MessageFullId, vector<Promise<td_api::object_ptr<td_api::richMessage>>>, MessageFullIdHash>
       get_full_rich_message_queries_;
+  FlatHashSet<MessageFullId, MessageFullIdHash> edited_full_rich_messages_;
   FlatHashMap<MessageFullId, unique_ptr<FullRichMessage>, MessageFullIdHash> full_rich_messages_;
   FlatHashMap<MessageFullId, vector<FileId>, MessageFullIdHash> rich_message_file_ids_;
 

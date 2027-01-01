@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -39,6 +39,11 @@ MessageReactor::MessageReactor(Td *td, telegram_api::object_ptr<telegram_api::me
     , is_top_(reactor->top_)
     , is_me_(reactor->my_)
     , is_anonymous_(reactor->anonymous_) {
+  static constexpr int32 MAX_COUNT = 1 << 30;  // to avoid overflow when paid reactions are added
+  if (count_ > MAX_COUNT) {
+    LOG(ERROR) << "Receive " << count_ << " paid reactions from " << dialog_id_;
+    count_ = MAX_COUNT;
+  }
   store_min_channel(td);
 }
 

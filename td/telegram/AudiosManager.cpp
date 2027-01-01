@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -492,7 +492,7 @@ void AudiosManager::on_uploaded_audio_file(FileUploadId file_upload_id, bool is_
 
   auto message_document = telegram_api::move_object_as<telegram_api::messageMediaDocument>(media);
   auto document_ptr = std::move(message_document->document_);
-  int32 document_id = document_ptr->get_id();
+  int32 document_id = document_ptr == nullptr ? telegram_api::documentEmpty::ID : document_ptr->get_id();
   if (document_id == telegram_api::documentEmpty::ID) {
     td_->file_manager_->delete_partial_remote_location(file_upload_id);
     return promise.set_error(400, "Can't upload audio file: empty file");

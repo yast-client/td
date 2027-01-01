@@ -1,11 +1,12 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 #pragma once
 
+#include "td/telegram/ChainId.h"
 #include "td/telegram/ChannelId.h"
 #include "td/telegram/ChatId.h"
 #include "td/telegram/CommunityId.h"
@@ -155,6 +156,9 @@ class UpdatesManager final : public Actor {
   bool running_get_difference() const {
     return running_get_difference_;
   }
+
+  // must be used by requests for the current state of chats, which must be processed after the first getState
+  vector<ChainId> get_init_state_chain_ids() const;
 
   void timeout_expired() final;
 

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1904,9 +1904,9 @@ TEST(MessageEntities, parse_markdown) {
   check_parse_markdown(">||", "", {});
   check_parse_markdown("a [telegram\\.org]a", "a telegram.orga",
                        {{td::MessageEntity::Type::TextUrl, 2, 12, "http://telegram.org/"}});
-  check_parse_markdown("*a* [telegram\\.org]", "a telegram.org",
-                       {{td::MessageEntity::Type::Bold, 0, 1},
-                        {td::MessageEntity::Type::TextUrl, 2, 12, "http://telegram.org/"}});
+  check_parse_markdown(
+      "*a* [telegram\\.org]", "a telegram.org",
+      {{td::MessageEntity::Type::Bold, 0, 1}, {td::MessageEntity::Type::TextUrl, 2, 12, "http://telegram.org/"}});
 }
 
 static void check_parse_markdown_v3(td::string text, td::vector<td::MessageEntity> entities,

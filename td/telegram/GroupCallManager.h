@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -222,7 +222,7 @@ class GroupCallManager final : public Actor {
 
   void on_get_group_call_participants(InputGroupCallId input_group_call_id,
                                       tl_object_ptr<telegram_api::phone_groupParticipants> &&participants, bool is_load,
-                                      const string &offset);
+                                      const string &offset, bool is_sync);
 
   void on_update_group_call_participants(InputGroupCallId input_group_call_id,
                                          vector<tl_object_ptr<telegram_api::groupCallParticipant>> &&participants,
@@ -335,6 +335,8 @@ class GroupCallManager final : public Actor {
 
   void on_video_chat_created(DialogId dialog_id, InputGroupCallId input_group_call_id, Promise<GroupCallId> &&promise);
 
+  static int32 get_participants_version(InputGroupCallId input_group_call_id, int32 version);
+
   void finish_get_group_call(InputGroupCallId input_group_call_id,
                              Result<tl_object_ptr<telegram_api::phone_groupCall>> &&result);
 
@@ -392,6 +394,9 @@ class GroupCallManager final : public Actor {
   bool process_pending_group_call_participant_updates(InputGroupCallId input_group_call_id);
 
   bool is_my_audio_source(InputGroupCallId input_group_call_id, const GroupCall *group_call, int32 audio_source) const;
+
+  bool is_group_call_joined_from_another_device(InputGroupCallId input_group_call_id,
+                                                const GroupCall *group_call) const;
 
   void on_create_group_call(int32 random_id, Result<telegram_api::object_ptr<telegram_api::Updates>> &&r_updates,
                             Promise<td_api::object_ptr<td_api::groupCallInfo>> &&promise);

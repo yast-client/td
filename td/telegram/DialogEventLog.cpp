@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -355,7 +355,7 @@ static td_api::object_ptr<td_api::ChatEventAction> get_chat_event_action_object(
     }
     case telegram_api::channelAdminLogEventActionParticipantMute::ID: {
       auto action = telegram_api::move_object_as<telegram_api::channelAdminLogEventActionParticipantMute>(action_ptr);
-      GroupCallParticipant participant(action->participant_, 0);
+      GroupCallParticipant participant(td, action->participant_, 0);
       if (!participant.is_valid()) {
         return nullptr;
       }
@@ -364,7 +364,7 @@ static td_api::object_ptr<td_api::ChatEventAction> get_chat_event_action_object(
     }
     case telegram_api::channelAdminLogEventActionParticipantUnmute::ID: {
       auto action = telegram_api::move_object_as<telegram_api::channelAdminLogEventActionParticipantUnmute>(action_ptr);
-      GroupCallParticipant participant(action->participant_, 0);
+      GroupCallParticipant participant(td, action->participant_, 0);
       if (!participant.is_valid()) {
         return nullptr;
       }
@@ -373,7 +373,7 @@ static td_api::object_ptr<td_api::ChatEventAction> get_chat_event_action_object(
     }
     case telegram_api::channelAdminLogEventActionParticipantVolume::ID: {
       auto action = telegram_api::move_object_as<telegram_api::channelAdminLogEventActionParticipantVolume>(action_ptr);
-      GroupCallParticipant participant(action->participant_, 0);
+      GroupCallParticipant participant(td, action->participant_, 0);
       if (!participant.is_valid()) {
         return nullptr;
       }

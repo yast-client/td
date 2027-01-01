@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -242,6 +242,29 @@ void OrderedMessages::do_find_newer_messages(const OrderedMessage *ordered_messa
 vector<MessageId> OrderedMessages::find_newer_messages(MessageId min_message_id) const {
   vector<MessageId> message_ids;
   do_find_newer_messages(messages_.get(), min_message_id, message_ids);
+  return message_ids;
+}
+
+void OrderedMessages::do_find_messages_in_range(const OrderedMessage *ordered_message, MessageId min_message_id,
+                                                MessageId max_message_id, vector<MessageId> &message_ids) {
+  if (ordered_message == nullptr) {
+    return;
+  }
+
+  if (ordered_message->message_id_ >= min_message_id) {
+    do_find_messages_in_range(ordered_message->left_.get(), min_message_id, max_message_id, message_ids);
+    if (ordered_message->message_id_ <= max_message_id) {
+      message_ids.push_back(ordered_message->message_id_);
+    }
+  }
+  if (ordered_message->message_id_ <= max_message_id) {
+    do_find_messages_in_range(ordered_message->right_.get(), min_message_id, max_message_id, message_ids);
+  }
+}
+
+vector<MessageId> OrderedMessages::find_messages_in_range(MessageId min_message_id, MessageId max_message_id) const {
+  vector<MessageId> message_ids;
+  do_find_messages_in_range(messages_.get(), min_message_id, max_message_id, message_ids);
   return message_ids;
 }
 

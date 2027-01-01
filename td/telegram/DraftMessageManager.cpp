@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -159,7 +159,8 @@ class GetAllDraftsQuery final : public Td::ResultHandler {
   }
 
   void send() {
-    send_query(G()->net_query_creator().create(telegram_api::messages_getAllDrafts()));
+    send_query(G()->net_query_creator().create(telegram_api::messages_getAllDrafts(),
+                                               td_->updates_manager_->get_init_state_chain_ids()));
   }
 
   void on_result(BufferSlice packet) final {

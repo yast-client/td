@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -404,6 +404,9 @@ void WelcomeMessageManager::save_welcome_messages(DialogId dialog_id) {
 
 void WelcomeMessageManager::on_external_update_message_content(EphemeralMessageFullId message_full_id,
                                                                const char *source, bool expect_no_message) const {
+  if (G()->close_flag()) {
+    return;
+  }
   auto dialog_id = message_full_id.get_dialog_id();
   auto ephemeral_message_id = message_full_id.get_ephemeral_message_id();
   const auto *m = get_welcome_message(dialog_id, ephemeral_message_id);
@@ -643,6 +646,9 @@ void WelcomeMessageManager::load_welcome_messages(DialogId dialog_id, Promise<Un
 }
 
 void WelcomeMessageManager::on_load_welcome_messages_from_database(DialogId dialog_id, string value) {
+  if (G()->close_flag()) {
+    return;
+  }
   auto query_it = load_welcome_messages_from_database_queries_.find(dialog_id);
   CHECK(query_it != load_welcome_messages_from_database_queries_.end());
   auto promises = std::move(query_it->second);
@@ -678,6 +684,7 @@ void WelcomeMessageManager::on_load_welcome_messages_from_database(DialogId dial
 }
 
 void WelcomeMessageManager::reload_welcome_messages(DialogId dialog_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   CHECK(dialog_id.is_valid());
   TRY_STATUS_PROMISE(promise, can_access_welcome_messages(dialog_id));
   auto &queries = reload_welcome_messages_queries_[dialog_id];

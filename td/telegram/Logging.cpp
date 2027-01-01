@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -111,8 +111,7 @@ Result<td_api::object_ptr<td_api::LogStream>> Logging::get_current_stream() {
   if (log_interface == &ts_log) {
     auto path = file_log.get_path();
     return td_api::make_object<td_api::logStreamFile>(check_utf8(path) ? path.str() : string(),
-                                                      file_log.get_rotate_threshold(),
-                                                      file_log.get_redirect_stderr());
+                                                      file_log.get_rotate_threshold(), file_log.get_redirect_stderr());
   }
   return Status::Error("Log stream is unrecognized");
 }

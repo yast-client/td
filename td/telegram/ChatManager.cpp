@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -1610,6 +1610,11 @@ class GetFullChatQuery final : public Td::ResultHandler {
     auto ptr = result_ptr.move_as_ok();
     td_->user_manager_->on_get_users(std::move(ptr->users_), "GetFullChatQuery");
     td_->chat_manager_->on_get_chats(std::move(ptr->chats_), "GetFullChatQuery");
+    if (ptr->full_chat_->get_id() != telegram_api::chatFull::ID ||
+        ChatId(static_cast<const telegram_api::chatFull *>(ptr->full_chat_.get())->id_) != chat_id_) {
+      LOG(ERROR) << "Receive for " << chat_id_ << ' ' << to_string(ptr->full_chat_);
+      return on_error(Status::Error(500, "Receive invalid response"));
+    }
     td_->chat_manager_->on_get_chat_full(std::move(ptr->full_chat_), std::move(promise_));
   }
 
@@ -1696,6 +1701,11 @@ class GetFullChannelQuery final : public Td::ResultHandler {
     auto ptr = result_ptr.move_as_ok();
     td_->user_manager_->on_get_users(std::move(ptr->users_), "GetFullChannelQuery");
     td_->chat_manager_->on_get_chats(std::move(ptr->chats_), "GetFullChannelQuery");
+    if (ptr->full_chat_->get_id() != telegram_api::channelFull::ID ||
+        ChannelId(static_cast<const telegram_api::channelFull *>(ptr->full_chat_.get())->id_) != channel_id_) {
+      LOG(ERROR) << "Receive for " << channel_id_ << ' ' << to_string(ptr->full_chat_);
+      return on_error(Status::Error(500, "Receive invalid response"));
+    }
     td_->chat_manager_->on_get_chat_full(std::move(ptr->full_chat_), std::move(promise_));
   }
 
@@ -3452,6 +3462,7 @@ void ChatManager::set_channel_main_profile_tab(ChannelId channel_id,
 
 void ChatManager::on_set_channel_main_profile_tab(ChannelId channel_id, ProfileTab main_profile_tab,
                                                   Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   ChannelFull *channel_full = get_channel_full_force(channel_id, true, "on_set_channel_main_profile_tab");
   if (channel_full != nullptr && channel_full->main_profile_tab != main_profile_tab) {
     channel_full->main_profile_tab = main_profile_tab;
@@ -4200,6 +4211,7 @@ void ChatManager::get_created_public_dialogs(PublicDialogType type,
 
 void ChatManager::reload_created_public_dialogs(PublicDialogType type,
                                                 Promise<td_api::object_ptr<td_api::chats>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto index = static_cast<int32>(type);
   get_created_public_channels_queries_[index].push_back(std::move(promise));
   if (get_created_public_channels_queries_[index].size() == 1) {
@@ -5440,8 +5452,10 @@ void ChatManager::update_channel(Channel *c, ChannelId channel_id, bool from_bin
   }
   if (c->is_admined_monoforum_changed) {  // must be before c->is_status_changed
     on_update_channel_status(c, channel_id, DialogParticipantStatus(c->status));
-    send_closure_later(G()->messages_manager(), &MessagesManager::on_dialog_deleted, DialogId(channel_id),
-                       Promise<Unit>());
+    if (td_->dialog_manager_->have_dialog_force(DialogId(channel_id), "update_channel")) {
+      send_closure_later(G()->messages_manager(), &MessagesManager::on_dialog_deleted, DialogId(channel_id),
+                         Promise<Unit>());
+    }
     c->is_admined_monoforum_changed = false;
   }
   if (c->is_status_changed) {  // must be after c->is_admined_monoforum_changed
@@ -5879,6 +5893,7 @@ void ChatManager::on_get_chat_full(tl_object_ptr<telegram_api::ChatFull> &&chat_
       // on_update_chat_photo should be a no-op if server sent consistent data
       on_update_chat_photo(c, chat_id, as_dialog_photo(td_->file_manager_.get(), DialogId(chat_id), 0, photo, false),
                            false);
+      LOG_IF(ERROR, c->is_photo_changed) << "Receive inconsistent chatPhoto and chatPhotoInfo for " << chat_id;
       on_update_chat_full_photo(chat_full, chat_id, std::move(photo));
       if (chat_full->description != chat->about_) {
         chat_full->description = std::move(chat->about_);
@@ -5909,10 +5924,7 @@ void ChatManager::on_get_chat_full(tl_object_ptr<telegram_api::ChatFull> &&chat_
         chat_full->is_changed = true;
       }
 
-      if (c->is_changed) {
-        LOG(ERROR) << "Receive inconsistent chatPhoto and chatPhotoInfo for " << chat_id;
-        update_chat(c, chat_id);
-      }
+      update_chat(c, chat_id);
 
       chat_full->is_update_chat_full_sent = true;
       update_chat_full(chat_full, chat_id, "on_get_chat_full");
@@ -6111,6 +6123,7 @@ void ChatManager::on_get_chat_full(tl_object_ptr<telegram_api::ChatFull> &&chat_
       on_update_channel_photo(
           c, channel_id, as_dialog_photo(td_->file_manager_.get(), DialogId(channel_id), c->access_hash, photo, false),
           false);
+      LOG_IF(ERROR, c->is_photo_changed) << "Receive inconsistent chatPhoto and chatPhotoInfo for " << channel_id;
       on_update_channel_full_photo(channel_full, channel_id, std::move(photo));
 
       auto read_outbox_max_message_id = MessageId(ServerMessageId(channel->read_outbox_max_id_));
@@ -6247,10 +6260,7 @@ void ChatManager::on_get_chat_full(tl_object_ptr<telegram_api::ChatFull> &&chat_
         channel_full->is_changed = true;
       }
 
-      if (c->is_changed) {
-        LOG(ERROR) << "Receive inconsistent chatPhoto and chatPhotoInfo for " << channel_id;
-        update_channel(c, channel_id);
-      }
+      update_channel(c, channel_id);
 
       channel_full->is_update_channel_full_sent = true;
       update_channel_full(channel_full, channel_id, "on_get_channel_full");
@@ -6538,6 +6548,9 @@ bool ChatManager::speculative_add_count(int32 &count, int32 delta_count, int32 m
 
 void ChatManager::speculative_add_channel_participants(ChannelId channel_id, const vector<UserId> &added_user_ids,
                                                        UserId inviter_user_id, int32 date, bool by_me) {
+  if (G()->close_flag()) {
+    return;
+  }
   td_->dialog_participant_manager_->add_cached_channel_participants(channel_id, added_user_ids, inviter_user_id, date);
   auto channel_full = get_channel_full_force(channel_id, true, "speculative_add_channel_participants");
 
@@ -6572,6 +6585,9 @@ void ChatManager::speculative_add_channel_participants(ChannelId channel_id, con
 }
 
 void ChatManager::speculative_delete_channel_participant(ChannelId channel_id, UserId deleted_user_id, bool by_me) {
+  if (G()->close_flag()) {
+    return;
+  }
   if (!deleted_user_id.is_valid()) {
     return;
   }
@@ -8415,6 +8431,9 @@ void ChatManager::create_new_channel(const string &title, bool is_forum, bool is
   if (new_title.empty()) {
     return promise.set_error(400, "Title must be non-empty");
   }
+  if (location.empty() && !location.get_address().empty()) {
+    return promise.set_error(400, "Invalid chat location specified");
+  }
 
   td_->create_handler<CreateChannelQuery>(std::move(promise))
       ->send(new_title, is_forum, is_megagroup, strip_empty_characters(description, MAX_DESCRIPTION_LENGTH), location,
@@ -8525,6 +8544,7 @@ bool ChatManager::is_chat_full_outdated(const ChatFull *chat_full, const Chat *c
 }
 
 void ChatManager::load_chat_full(ChatId chat_id, bool force, Promise<Unit> &&promise, const char *source) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto c = get_chat(chat_id);
   if (c == nullptr) {
     return promise.set_error(400, "Group not found");
@@ -9035,6 +9055,7 @@ ChatManager::ChannelFull *ChatManager::add_channel_full(ChannelId channel_id) {
 }
 
 void ChatManager::load_channel_full(ChannelId channel_id, bool force, Promise<Unit> &&promise, const char *source) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto channel_full = get_channel_full_force(channel_id, true, source);
   if (channel_full == nullptr) {
     return send_get_channel_full_query(channel_full, channel_id, std::move(promise), source);
@@ -9277,6 +9298,10 @@ void ChatManager::on_get_chat(telegram_api::chat &chat, const char *source) {
     on_update_chat_participant_count(c, chat_id, chat.participants_count_, chat.version_, debug_str);
   } else {
     chat.photo_ = nullptr;
+  }
+  if (chat.date_ <= 0) {
+    LOG(ERROR) << "Receive wrong creation date " << chat.date_ << " of " << chat_id << debug_str;
+    chat.date_ = 1;
   }
   if (c->date != chat.date_) {
     LOG_IF(ERROR, c->date != 0) << "Chat creation date has changed from " << c->date << " to " << chat.date_
@@ -9548,8 +9573,8 @@ void ChatManager::on_get_channel(telegram_api::channel &channel, const char *sou
       return DialogParticipantStatus::Member(channel.subscription_until_date_, string());
     }
   }();
-  if (status.is_creator()) {
-    // to correctly calculate is_ownership_transferred in on_update_channel_status
+  if (status.is_creator() || is_monoforum) {
+    // to correctly calculate is_ownership_transferred in on_update_channel_status and is_admined_monoforum_changed
     get_channel_force(channel_id, source);
   }
 
@@ -9579,6 +9604,10 @@ void ChatManager::on_get_channel(telegram_api::channel &channel, const char *sou
   if (c->access_hash != access_hash) {
     c->access_hash = access_hash;
     c->need_save_to_database = true;
+  }
+  if (channel.date_ <= 0) {
+    LOG(ERROR) << "Receive wrong creation date " << channel.date_ << " of " << channel_id << " from " << source;
+    channel.date_ = 1;
   }
   if (c->date != channel.date_) {
     c->date = channel.date_;

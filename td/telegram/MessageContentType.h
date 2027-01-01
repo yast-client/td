@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -137,9 +137,13 @@ bool can_message_content_have_multiple_files(MessageContentType content_type);
 
 bool can_message_content_have_fact_check(MessageContentType content_type);
 
+bool can_message_content_have_self_destruct_time(MessageContentType content_type);
+
 bool can_be_secret_message_content(MessageContentType content_type);
 
 bool can_be_local_message_content(MessageContentType content_type);
+
+bool can_be_uploaded_message_content(MessageContentType content_type);
 
 bool is_service_message_content(MessageContentType content_type);
 

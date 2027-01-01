@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -820,12 +820,15 @@ void ReactionManager::load_reaction_list(ReactionListType reaction_list_type) {
     return reload_reaction_list(reaction_list_type, "load_reaction_list 1");
   }
 
-  auto status = log_event_parse(reaction_list, reactions_str);
+  ReactionList new_reaction_list;
+  new_reaction_list.is_loaded_from_database_ = true;
+  new_reaction_list.is_being_reloaded_ = reaction_list.is_being_reloaded_;
+  auto status = log_event_parse(new_reaction_list, reactions_str);
   if (status.is_error()) {
     LOG(ERROR) << "Can't load " << reaction_list_type << ": " << status;
-    reaction_list = {};
     return reload_reaction_list(reaction_list_type, "load_reaction_list 2");
   }
+  reaction_list = std::move(new_reaction_list);
 
   LOG(INFO) << "Successfully loaded " << reaction_list.reaction_types_.size() << ' ' << reaction_list_type;
 }
@@ -880,7 +883,8 @@ void ReactionManager::on_get_available_reactions(
     Reaction reaction;
     reaction.is_active_ = !available_reaction->inactive_;
     reaction.is_premium_ = available_reaction->premium_;
-    reaction.reaction_type_ = ReactionType(std::move(available_reaction->reaction_));
+    reaction.reaction_type_ =
+        ReactionType(telegram_api::make_object<telegram_api::reactionEmoji>(std::move(available_reaction->reaction_)));
     reaction.title_ = std::move(available_reaction->title_);
     reaction.static_icon_ =
         td_->stickers_manager_
@@ -993,7 +997,7 @@ void ReactionManager::set_default_reaction(ReactionType reaction_type, Promise<U
 
 void ReactionManager::send_set_default_reaction_query() {
   td_->create_handler<SetDefaultReactionQuery>()->send(
-      ReactionType(td_->option_manager_->get_option_string("default_reaction")));
+      ReactionType::from_string(td_->option_manager_->get_option_string("default_reaction")));
 }
 
 void ReactionManager::load_all_saved_reaction_tags_from_database() {
@@ -1062,6 +1066,7 @@ void ReactionManager::get_saved_messages_tags(SavedMessagesTopicId saved_message
 
 void ReactionManager::reload_saved_messages_tags(SavedMessagesTopicId saved_messages_topic_id,
                                                  Promise<td_api::object_ptr<td_api::savedMessagesTags>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   auto &promises = saved_messages_topic_id == SavedMessagesTopicId()
                        ? pending_get_all_saved_reaction_tags_queries_
                        : pending_get_topic_saved_reaction_tags_queries_[saved_messages_topic_id];
@@ -1169,6 +1174,7 @@ void ReactionManager::send_update_saved_messages_tags(SavedMessagesTopicId saved
 }
 
 void ReactionManager::on_update_saved_reaction_tags(Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   reload_saved_messages_tags(
       SavedMessagesTopicId(),
       PromiseCreator::lambda(

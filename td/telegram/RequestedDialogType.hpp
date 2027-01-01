@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -33,6 +33,9 @@ void RequestedDialogType::store(StorerT &storer) const {
   STORE_FLAG(has_max_quantity);
   STORE_FLAG(has_suggested_name);
   STORE_FLAG(has_suggested_username);
+  STORE_FLAG(request_name_);
+  STORE_FLAG(request_username_);
+  STORE_FLAG(request_photo_);
   END_STORE_FLAGS();
   td::store(type_, storer);
   td::store(button_id_, storer);
@@ -74,6 +77,9 @@ void RequestedDialogType::parse(ParserT &parser) {
   PARSE_FLAG(has_max_quantity);
   PARSE_FLAG(has_suggested_name);
   PARSE_FLAG(has_suggested_username);
+  PARSE_FLAG(request_name_);
+  PARSE_FLAG(request_username_);
+  PARSE_FLAG(request_photo_);
   END_PARSE_FLAGS();
   td::parse(type_, parser);
   td::parse(button_id_, parser);

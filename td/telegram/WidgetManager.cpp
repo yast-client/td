@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -160,7 +160,7 @@ class GetBotWidgetQueryAnswerQuery final : public Td::ResultHandler {
 
   void on_error(Status status) final {
     td_->messages_manager_->on_get_message_error(dialog_id_, message_id_, status, "GetBotWidgetQueryAnswerQuery");
-    if (status.message() == "BOT_RESPONSE_TIMEOUT") {
+    if (status.message() == "BOT_RESPONSE_TIMEOUT" || status.message() == "WIDGET_RESPONSE_TIMEOUT") {
       status = Status::Error(502, "The bot is not responding");
     }
     promise_.set_error(std::move(status));
@@ -194,7 +194,7 @@ class GetBotProfileWidgetQueryAnswerQuery final : public Td::ResultHandler {
   }
 
   void on_error(Status status) final {
-    if (status.message() == "BOT_RESPONSE_TIMEOUT") {
+    if (status.message() == "BOT_RESPONSE_TIMEOUT" || status.message() == "WIDGET_RESPONSE_TIMEOUT") {
       status = Status::Error(502, "The bot is not responding");
     }
     promise_.set_error(std::move(status));

@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -272,6 +272,9 @@ void TranscriptionManager::on_update_trial_parameters(int32 weekly_number, int32
 }
 
 void TranscriptionManager::set_trial_parameters(TrialParameters new_trial_parameters) {
+  if (!td_->auth_manager_->is_authorized()) {
+    return;
+  }
   new_trial_parameters.update_left_tries();
   if (new_trial_parameters == trial_parameters_) {
     return;

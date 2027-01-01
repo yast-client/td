@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -2197,6 +2197,7 @@ void Requests::on_request(uint64 id, td_api::checkAuthenticationBotToken &reques
 }
 
 void Requests::on_request(uint64 id, td_api::confirmQrCodeAuthentication &request) {
+  CHECK_IS_USER();
   CLEAN_INPUT_STRING(request.link_);
   CREATE_REQUEST_PROMISE();
   td_->account_manager_->confirm_qr_code_authentication(request.link_, std::move(promise));
@@ -6434,6 +6435,7 @@ void Requests::on_request(uint64 id, td_api::reportStory &request) {
 }
 
 void Requests::on_request(uint64 id, const td_api::activateStoryStealthMode &request) {
+  CHECK_IS_USER();
   CREATE_OK_REQUEST_PROMISE();
   td_->story_manager_->activate_stealth_mode(std::move(promise));
 }
@@ -6511,6 +6513,7 @@ void Requests::on_request(uint64 id, const td_api::toggleBotIsAddedToAttachmentM
 }
 
 void Requests::on_request(uint64 id, td_api::setChatAvailableReactions &request) {
+  CHECK_IS_USER();
   CREATE_OK_REQUEST_PROMISE();
   td_->messages_manager_->set_dialog_available_reactions(DialogId(request.chat_id_),
                                                          std::move(request.available_reactions_), std::move(promise));
@@ -6871,6 +6874,7 @@ void Requests::on_request(uint64 id, td_api::getChatEventLog &request) {
 }
 
 void Requests::on_request(uint64 id, const td_api::getTimeZones &request) {
+  CHECK_IS_USER();
   CREATE_REQUEST_PROMISE();
   td_->time_zone_manager_->get_time_zones(std::move(promise));
 }
@@ -7402,6 +7406,7 @@ void Requests::on_request(uint64 id, const td_api::deleteBotMediaPreviews &reque
 }
 
 void Requests::on_request(uint64 id, td_api::checkBotUsername &request) {
+  CHECK_IS_USER();
   CLEAN_INPUT_STRING(request.username_);
   CREATE_REQUEST_PROMISE();
   auto query_promise = PromiseCreator::lambda(
@@ -7576,12 +7581,9 @@ void Requests::on_request(uint64 id, td_api::setBusinessAwayMessageSettings &req
 
 void Requests::on_request(uint64 id, td_api::setBusinessStartPage &request) {
   CHECK_IS_USER();
-  if (request.start_page_ != nullptr) {
-    CLEAN_INPUT_STRING(request.start_page_->title_);
-    CLEAN_INPUT_STRING(request.start_page_->message_);
-  }
   CREATE_OK_REQUEST_PROMISE();
-  td_->business_manager_->set_business_intro(BusinessIntro(td_, std::move(request.start_page_)), std::move(promise));
+  TRY_RESULT_PROMISE(promise, business_intro, BusinessIntro::get_business_intro(td_, std::move(request.start_page_)));
+  td_->business_manager_->set_business_intro(std::move(business_intro), std::move(promise));
 }
 
 void Requests::on_request(uint64 id, const td_api::setProfilePhoto &request) {
@@ -7760,12 +7762,14 @@ void Requests::on_request(uint64 id, const td_api::setSupergroupStickerSet &requ
 }
 
 void Requests::on_request(uint64 id, const td_api::setSupergroupCustomEmojiStickerSet &request) {
+  CHECK_IS_USER();
   CREATE_OK_REQUEST_PROMISE();
   td_->chat_manager_->set_channel_emoji_sticker_set(
       ChannelId(request.supergroup_id_), StickerSetId(request.custom_emoji_sticker_set_id_), std::move(promise));
 }
 
 void Requests::on_request(uint64 id, const td_api::setSupergroupUnrestrictBoostCount &request) {
+  CHECK_IS_USER();
   CREATE_OK_REQUEST_PROMISE();
   td_->chat_manager_->set_channel_unrestrict_boost_count(ChannelId(request.supergroup_id_),
                                                          request.unrestrict_boost_count_, std::move(promise));
@@ -7882,6 +7886,7 @@ void Requests::on_request(uint64 id, const td_api::getSupergroupMembers &request
 }
 
 void Requests::on_request(uint64 id, const td_api::closeSecretChat &request) {
+  CHECK_IS_USER();
   CREATE_OK_REQUEST_PROMISE();
   send_closure(td_->secret_chats_manager_, &SecretChatsManager::cancel_chat, SecretChatId(request.secret_chat_id_),
                false, std::move(promise));
@@ -7995,6 +8000,7 @@ void Requests::on_request(uint64 id, td_api::searchInstalledStickerSets &request
 }
 
 void Requests::on_request(uint64 id, td_api::searchStickerSets &request) {
+  CHECK_IS_USER();
   CLEAN_INPUT_STRING(request.query_);
   CREATE_REQUEST(SearchStickerSetsRequest, get_sticker_type(request.sticker_type_), std::move(request.query_));
 }
@@ -8025,12 +8031,14 @@ void Requests::on_request(uint64 id, td_api::uploadStickerFile &request) {
 }
 
 void Requests::on_request(uint64 id, td_api::getSuggestedStickerSetName &request) {
+  CHECK_IS_USER();
   CLEAN_INPUT_STRING(request.title_);
   CREATE_TEXT_REQUEST_PROMISE();
   td_->stickers_manager_->get_suggested_sticker_set_name(std::move(request.title_), std::move(promise));
 }
 
 void Requests::on_request(uint64 id, td_api::checkStickerSetName &request) {
+  CHECK_IS_USER();
   CLEAN_INPUT_STRING(request.name_);
   CREATE_REQUEST_PROMISE();
   auto query_promise = PromiseCreator::lambda(
@@ -8818,6 +8826,7 @@ void Requests::on_request(uint64 id, const td_api::resetAllNotificationSettings 
 }
 
 void Requests::on_request(uint64 id, const td_api::getMapThumbnailFile &request) {
+  CHECK_IS_USER();
   DialogId dialog_id(request.chat_id_);
   if (!td_->dialog_manager_->have_dialog_force(dialog_id, "getMapThumbnailFile")) {
     dialog_id = DialogId();
@@ -9324,6 +9333,7 @@ void Requests::on_request(uint64 id, const td_api::getAvailableGifts &request) {
 }
 
 void Requests::on_request(uint64 id, const td_api::canSendGift &request) {
+  CHECK_IS_USER();
   CREATE_REQUEST_PROMISE();
   td_->star_gift_manager_->can_send_gift(request.gift_id_, std::move(promise));
 }
@@ -10203,6 +10213,7 @@ void Requests::on_request(uint64 id, const td_api::getPhoneNumberInfo &request) 
 }
 
 void Requests::on_request(uint64 id, td_api::getCollectibleItemInfo &request) {
+  CHECK_IS_USER();
   CREATE_REQUEST_PROMISE();
   get_collectible_info(td_, std::move(request.type_), std::move(promise));
 }
@@ -10214,6 +10225,7 @@ void Requests::on_request(uint64 id, td_api::getDeepLinkInfo &request) {
 }
 
 void Requests::on_request(uint64 id, td_api::dismissWebToken &request) {
+  CHECK_IS_USER();
   CLEAN_INPUT_STRING(request.token_);
   CREATE_OK_REQUEST_PROMISE();
   td_->account_manager_->cancel_web_token(request.token_, std::move(promise));

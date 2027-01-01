@@ -1,5 +1,5 @@
 //
-// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
+// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2027
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -39,6 +39,7 @@
 #include "td/utils/Random.h"
 #include "td/utils/tl_helpers.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace td {
@@ -504,7 +505,8 @@ class GetDialogsQuery final : public Td::ResultHandler {
     is_single_ = input_dialog_ids.size() == 1;
     auto input_dialog_peers = InputDialogId::get_input_dialog_peers(input_dialog_ids);
     CHECK(input_dialog_peers.size() == input_dialog_ids.size());
-    send_query(G()->net_query_creator().create(telegram_api::messages_getPeerDialogs(std::move(input_dialog_peers))));
+    send_query(G()->net_query_creator().create(telegram_api::messages_getPeerDialogs(std::move(input_dialog_peers)),
+                                               td_->updates_manager_->get_init_state_chain_ids()));
   }
 
   void on_result(BufferSlice packet) final {
@@ -895,6 +897,7 @@ void DialogFilterManager::get_recommended_dialog_filters(
 void DialogFilterManager::on_get_recommended_dialog_filters(
     Result<vector<telegram_api::object_ptr<telegram_api::dialogFilterSuggested>>> result,
     Promise<td_api::object_ptr<td_api::recommendedChatFolders>> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   if (result.is_error()) {
     return promise.set_error(result.move_as_error());
   }
@@ -1008,6 +1011,7 @@ void DialogFilterManager::load_dialog_filter(const DialogFilter *dialog_filter, 
 void DialogFilterManager::load_dialog_filter_dialogs(DialogFilterId dialog_filter_id,
                                                      vector<InputDialogId> &&input_dialog_ids,
                                                      Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   const size_t MAX_SLICE_SIZE = 100;  // server-side limit
   MultiPromiseActorSafe mpas{"GetFilterDialogsOnServerMultiPromiseActor"};
   mpas.add_promise(std::move(promise));
@@ -1055,6 +1059,7 @@ void DialogFilterManager::on_load_dialog_filter_dialogs(DialogFilterId dialog_fi
 }
 
 void DialogFilterManager::load_input_dialog(const InputDialogId &input_dialog_id, Promise<Unit> &&promise) {
+  TRY_STATUS_PROMISE(promise, G()->close_status());
   td_->create_handler<GetDialogsQuery>(std::move(promise))->send({input_dialog_id});
 }
 
@@ -1162,6 +1167,29 @@ int32 DialogFilterManager::get_server_main_dialog_list_position() const {
   }
   LOG(WARNING) << "Failed to find server position for " << main_dialog_list_position_ << " in chat folders";
   return current_server_position;
+}
+
+int32 DialogFilterManager::get_local_main_dialog_list_position(int32 server_main_dialog_list_position) const {
+  if (server_main_dialog_list_position == 0) {
+    return 0;
+  }
+  int32 main_dialog_list_position = -1;
+  int32 current_position = 0;
+  int32 current_server_position = 0;
+  for (const auto &dialog_filter : dialog_filters_) {
+    current_position++;
+    if (!dialog_filter->is_empty(true)) {
+      current_server_position++;
+    }
+    if (current_server_position == server_main_dialog_list_position) {
+      main_dialog_list_position = current_position;
+    }
+  }
+  if (main_dialog_list_position == -1) {
+    LOG(INFO) << "Failed to find server position " << server_main_dialog_list_position << " in chat folders";
+    return static_cast<int32>(dialog_filters_.size());
+  }
+  return main_dialog_list_position;
 }
 
 double DialogFilterManager::get_dialog_filters_cache_time() {
@@ -1415,27 +1443,7 @@ void DialogFilterManager::on_get_dialog_filters(
   if (server_main_dialog_list_position_ != server_main_dialog_list_position) {
     server_main_dialog_list_position_ = server_main_dialog_list_position;
 
-    int32 main_dialog_list_position = -1;
-    if (server_main_dialog_list_position == 0) {
-      main_dialog_list_position = 0;
-    } else {
-      int32 current_position = 0;
-      int32 current_server_position = 0;
-      for (const auto &dialog_filter : dialog_filters_) {
-        current_position++;
-        if (!dialog_filter->is_empty(true)) {
-          current_server_position++;
-        }
-        if (current_server_position == server_main_dialog_list_position) {
-          main_dialog_list_position = current_position;
-        }
-      }
-      if (main_dialog_list_position == -1) {
-        LOG(INFO) << "Failed to find server position " << server_main_dialog_list_position << " in chat folders";
-        main_dialog_list_position = static_cast<int32>(dialog_filters_.size());
-      }
-    }
-
+    auto main_dialog_list_position = get_local_main_dialog_list_position(server_main_dialog_list_position);
     if (main_dialog_list_position != main_dialog_list_position_) {
       LOG(INFO) << "Change main chat list position from " << main_dialog_list_position_ << " to "
                 << main_dialog_list_position;
@@ -1667,10 +1675,24 @@ void DialogFilterManager::update_dialog_filter_on_server(unique_ptr<DialogFilter
       ->send(dialog_filter_id, std::move(input_dialog_filter));
 }
 
+void DialogFilterManager::on_synchronize_dialog_filters_flood_wait(const Status &error) {
+  are_dialog_filters_being_synchronized_ = false;
+  if (need_dialog_filters_reload_) {
+    return reload_dialog_filters();
+  }
+  schedule_dialog_filters_reload(max(Global::get_retry_after(error), 1));
+}
+
 void DialogFilterManager::on_update_dialog_filter(unique_ptr<DialogFilter> dialog_filter, Status result) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(!td_->auth_manager_->is_bot());
   if (result.is_error()) {
-    // TODO rollback dialog_filters_ changes if error isn't 429
+    if (result.code() == 429) {
+      return on_synchronize_dialog_filters_flood_wait(result);
+    }
+    rollback_dialog_filter_update(dialog_filter.get());
   } else {
     bool is_edited = false;
     for (auto &server_dialog_filter : server_dialog_filters_) {
@@ -1699,6 +1721,38 @@ void DialogFilterManager::on_update_dialog_filter(unique_ptr<DialogFilter> dialo
 
   are_dialog_filters_being_synchronized_ = false;
   synchronize_dialog_filters();
+}
+
+void DialogFilterManager::rollback_dialog_filter_update(const DialogFilter *dialog_filter) {
+  auto dialog_filter_id = dialog_filter->get_dialog_filter_id();
+  auto old_dialog_filter = get_dialog_filter(dialog_filter_id);
+  if (old_dialog_filter == nullptr || !DialogFilter::are_equivalent(*old_dialog_filter, *dialog_filter)) {
+    // the folder has already been changed again
+    return;
+  }
+
+  LOG(INFO) << "Rollback changes of " << dialog_filter_id;
+  auto server_dialog_filter = get_server_dialog_filter(dialog_filter_id);
+  if (server_dialog_filter == nullptr) {
+    int32 position = do_delete_dialog_filter(dialog_filter_id, "rollback_dialog_filter_update");
+    if (main_dialog_list_position_ > position) {
+      main_dialog_list_position_--;
+    }
+  } else {
+    // keep secret chats in the folder
+    auto new_dialog_filter =
+        DialogFilter::merge_dialog_filter_changes(old_dialog_filter, dialog_filter, server_dialog_filter);
+    new_dialog_filter->sort_input_dialog_ids(td_, "rollback_dialog_filter_update");
+    if (!DialogFilter::are_equivalent(*new_dialog_filter, *server_dialog_filter)) {
+      new_dialog_filter = make_unique<DialogFilter>(*server_dialog_filter);
+    }
+    if (*new_dialog_filter == *old_dialog_filter) {
+      return;
+    }
+    edit_dialog_filter(std::move(new_dialog_filter), "rollback_dialog_filter_update");
+  }
+  save_dialog_filters();
+  send_update_chat_folders();
 }
 
 void DialogFilterManager::delete_dialog_filter(DialogFilterId dialog_filter_id, vector<DialogId> leave_dialog_ids,
@@ -1760,13 +1814,30 @@ void DialogFilterManager::delete_dialog_filter_on_server(DialogFilterId dialog_f
 }
 
 void DialogFilterManager::on_delete_dialog_filter(DialogFilterId dialog_filter_id, Status result) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(!td_->auth_manager_->is_bot());
   if (result.is_error()) {
-    // TODO rollback dialog_filters_ changes if error isn't 429
+    if (result.code() == 429) {
+      return on_synchronize_dialog_filters_flood_wait(result);
+    }
+    auto server_dialog_filter = get_server_dialog_filter(dialog_filter_id);
+    if (server_dialog_filter != nullptr && server_dialog_filter->is_empty(true)) {
+      // the folder must be deleted anyway, so try again later
+      are_dialog_filters_being_synchronized_ = false;
+      schedule_dialog_filters_reload(Random::fast(60, 5 * 60));
+      return;
+    }
+    rollback_dialog_filter_deletion(dialog_filter_id);
   } else {
     for (auto it = server_dialog_filters_.begin(); it != server_dialog_filters_.end(); ++it) {
       if ((*it)->get_dialog_filter_id() == dialog_filter_id) {
+        auto position = static_cast<int32>(it - server_dialog_filters_.begin());
         server_dialog_filters_.erase(it);
+        if (server_main_dialog_list_position_ > position) {
+          server_main_dialog_list_position_--;
+        }
         save_dialog_filters();
         break;
       }
@@ -1775,6 +1846,50 @@ void DialogFilterManager::on_delete_dialog_filter(DialogFilterId dialog_filter_i
 
   are_dialog_filters_being_synchronized_ = false;
   synchronize_dialog_filters();
+}
+
+void DialogFilterManager::rollback_dialog_filter_deletion(DialogFilterId dialog_filter_id) {
+  auto old_dialog_filter = get_dialog_filter(dialog_filter_id);
+  if (old_dialog_filter != nullptr) {
+    if (old_dialog_filter->is_empty(true)) {
+      // only secret chats were left in the folder
+      auto dialog_filter = make_unique<DialogFilter>(*old_dialog_filter);
+      dialog_filter->remove_secret_chat_dialog_ids();
+      rollback_dialog_filter_update(dialog_filter.get());
+    }
+    return;
+  }
+
+  auto server_dialog_filter = get_server_dialog_filter(dialog_filter_id);
+  if (server_dialog_filter == nullptr) {
+    return;
+  }
+
+  LOG(INFO) << "Rollback deletion of " << dialog_filter_id;
+  // return the folder to the place after the previous server folder
+  auto dialog_filter_ids = DialogFilter::get_dialog_filter_ids(dialog_filters_, -1);
+  int32 position = 0;
+  int32 server_position = 0;
+  for (const auto &dialog_filter : server_dialog_filters_) {
+    if (dialog_filter->get_dialog_filter_id() == dialog_filter_id) {
+      break;
+    }
+    server_position++;
+    auto it = std::find(dialog_filter_ids.begin(), dialog_filter_ids.end(), dialog_filter->get_dialog_filter_id());
+    if (it != dialog_filter_ids.end()) {
+      position = static_cast<int32>(it - dialog_filter_ids.begin()) + 1;
+    }
+  }
+  dialog_filter_ids.insert(dialog_filter_ids.begin() + position, dialog_filter_id);
+
+  add_dialog_filter(make_unique<DialogFilter>(*server_dialog_filter), false, "rollback_dialog_filter_deletion");
+  DialogFilter::set_dialog_filters_order(dialog_filters_, std::move(dialog_filter_ids));
+  if (main_dialog_list_position_ > position ||
+      (main_dialog_list_position_ == position && server_main_dialog_list_position_ > server_position)) {
+    main_dialog_list_position_++;
+  }
+  save_dialog_filters();
+  send_update_chat_folders();
 }
 
 void DialogFilterManager::get_leave_dialog_filter_suggestions(DialogFilterId dialog_filter_id,
@@ -1865,9 +1980,15 @@ void DialogFilterManager::reorder_dialog_filters_on_server(vector<DialogFilterId
 
 void DialogFilterManager::on_reorder_dialog_filters(vector<DialogFilterId> dialog_filter_ids,
                                                     int32 main_dialog_list_position, Status result) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(!td_->auth_manager_->is_bot());
   if (result.is_error()) {
-    // TODO rollback dialog_filters_ changes if error isn't 429
+    if (result.code() == 429) {
+      return on_synchronize_dialog_filters_flood_wait(result);
+    }
+    rollback_dialog_filter_order(dialog_filter_ids, main_dialog_list_position);
   } else {
     if (DialogFilter::set_dialog_filters_order(server_dialog_filters_, std::move(dialog_filter_ids)) ||
         server_main_dialog_list_position_ != main_dialog_list_position) {
@@ -1878,6 +1999,28 @@ void DialogFilterManager::on_reorder_dialog_filters(vector<DialogFilterId> dialo
 
   are_dialog_filters_being_synchronized_ = false;
   synchronize_dialog_filters();
+}
+
+void DialogFilterManager::rollback_dialog_filter_order(const vector<DialogFilterId> &dialog_filter_ids,
+                                                       int32 main_dialog_list_position) {
+  vector<DialogFilterId> old_dialog_filter_ids;
+  for (const auto &dialog_filter : dialog_filters_) {
+    if (!dialog_filter->is_empty(true)) {
+      old_dialog_filter_ids.push_back(dialog_filter->get_dialog_filter_id());
+    }
+  }
+  if (old_dialog_filter_ids != dialog_filter_ids ||
+      get_server_main_dialog_list_position() != main_dialog_list_position) {
+    // the order has already been changed again
+    return;
+  }
+
+  LOG(INFO) << "Rollback order of chat folders";
+  DialogFilter::set_dialog_filters_order(dialog_filters_,
+                                         DialogFilter::get_dialog_filter_ids(server_dialog_filters_, -1));
+  main_dialog_list_position_ = get_local_main_dialog_list_position(server_main_dialog_list_position_);
+  save_dialog_filters();
+  send_update_chat_folders();
 }
 
 void DialogFilterManager::toggle_dialog_filter_tags(bool are_tags_enabled, Promise<Unit> &&promise) {
@@ -1910,9 +2053,19 @@ void DialogFilterManager::toggle_are_tags_enabled_on_server(bool are_tags_enable
 }
 
 void DialogFilterManager::on_toggle_are_tags_enabled(bool are_tags_enabled, Status result) {
+  if (G()->close_flag()) {
+    return;
+  }
   CHECK(!td_->auth_manager_->is_bot());
   if (result.is_error()) {
-    are_tags_enabled_ = !are_tags_enabled;
+    if (result.code() == 429) {
+      return on_synchronize_dialog_filters_flood_wait(result);
+    }
+    if (are_tags_enabled_ != server_are_tags_enabled_) {
+      are_tags_enabled_ = server_are_tags_enabled_;
+      save_dialog_filters();
+      send_update_chat_folders();
+    }
   } else {
     if (server_are_tags_enabled_ != are_tags_enabled) {
       server_are_tags_enabled_ = are_tags_enabled;
